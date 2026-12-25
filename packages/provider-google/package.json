@@ -1,0 +1,17 @@
+{
+  "name": "@cadence/provider-google",
+  "version": "0.0.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": { ".": { "import": "./dist/index.js", "types": "./dist/index.d.ts" } },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@cadence/shared": "workspace:*"
+  },
+  "devDependencies": { "vitest": "^2.1.0" }
+}

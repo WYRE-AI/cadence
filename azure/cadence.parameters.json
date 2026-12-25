@@ -1,0 +1,13 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "location": { "value": "eastus2" },
+    "env": { "value": "prod" },
+    "publicBaseUrl": { "value": "https://cadence.example.com" },
+    "image": { "value": "ghcr.io/YOUR_ORG/cadence:latest" },
+    "customDomain": { "value": "cadence.example.com" },
+    "managedCertName": { "value": "mc-cadence-prod-example" },
+    "emailFrom": { "value": "cadence@example.com" }
+  }
+}

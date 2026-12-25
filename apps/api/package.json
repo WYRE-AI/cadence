@@ -1,0 +1,46 @@
+{
+  "name": "@cadence/api",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b",
+    "test": "vitest run",
+    "dev": "tsx watch src/server.ts",
+    "start": "node dist/server.js"
+  },
+  "dependencies": {
+    "@cadence/core": "workspace:*",
+    "@cadence/db": "workspace:*",
+    "@cadence/emails": "workspace:*",
+    "@cadence/provider-caldav": "workspace:*",
+    "@cadence/provider-google": "workspace:*",
+    "@cadence/provider-graph": "workspace:*",
+    "@cadence/shared": "workspace:*",
+    "@fastify/cookie": "^11.0.0",
+    "@fastify/cors": "^11.0.0",
+    "@fastify/rate-limit": "^10.0.0",
+    "@fastify/static": "^8.0.0",
+    "@microsoft/microsoft-graph-client": "^3.0.7",
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "bullmq": "^5.0.0",
+    "drizzle-orm": "^0.36.0",
+    "fastify": "^5.8.5",
+    "ioredis": "^5.4.1",
+    "jose": "^6.0.0",
+    "luxon": "^3.5.0",
+    "nanoid": "^5.1.11",
+    "postgres": "^3.4.9",
+    "resend": "^4.0.0",
+    "tsdav": "^2.2.2",
+    "zod": "^3.23.0"
+  },
+  "devDependencies": {
+    "@testcontainers/postgresql": "^11.0.0",
+    "@types/luxon": "^3.4.0",
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "vitest": "^2.1.0"
+  }
+}

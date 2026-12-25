@@ -1,0 +1,13 @@
+{
+  "files": [],
+  "references": [
+    { "path": "packages/shared" },
+    { "path": "packages/core" },
+    { "path": "packages/db" },
+    { "path": "packages/provider-graph" },
+    { "path": "packages/provider-google" },
+    { "path": "packages/provider-caldav" },
+    { "path": "apps/api" },
+    { "path": "packages/emails" }
+  ]
+}

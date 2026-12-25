@@ -1,0 +1,11 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+.DS_Store
+
+# Local tooling artifacts (knowledge graph, session logs)
+graphify-out/
+.starlog/

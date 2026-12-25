@@ -1,0 +1,86 @@
+name: Deploy to Azure Container Apps
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        default: 'staging'
+        type: choice
+        options: [staging, production]
+
+concurrency:
+  group: deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  build-push:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        run: echo "image=ghcr.io/${{ github.repository }}:${{ github.sha }}" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}:${{ github.sha }}
+            ghcr.io/${{ github.repository }}:latest
+
+  deploy:
+    needs: build-push
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Deploy Bicep
+        uses: azure/arm-deploy@v2
+        with:
+          scope: resourcegroup
+          resourceGroupName: ${{ secrets.AZURE_RESOURCE_GROUP }}
+          template: azure/main.bicep
+          # Bicep emits lint warnings (use-secure-value on interpolated secret
+          # strings; listKeys() in module outputs) to stderr. arm-deploy's default
+          # failOnStdErr:true treats those as a failure even when the ARM deployment
+          # itself succeeds, producing false-negative red runs. These warnings are
+          # expected and reviewed; the deployment's real success/failure is the
+          # provisioningState, not stderr noise.
+          failOnStdErr: false
+          parameters: >-
+            azure/cadence.parameters.json
+            image=${{ needs.build-push.outputs.image }}
+            entraTenantId=${{ secrets.ENTRA_TENANT_ID }}
+            entraClientId=${{ secrets.ENTRA_CLIENT_ID }}
+            entraClientSecret=${{ secrets.ENTRA_CLIENT_SECRET }}
+            pgPassword=${{ secrets.PG_PASSWORD }}
+            tokenEncKey=${{ secrets.TOKEN_ENC_KEY }}
+            sessionSecret=${{ secrets.SESSION_SECRET }}
+            ghcrToken=${{ secrets.GHCR_TOKEN }}
+            resendApiKey=${{ secrets.RESEND_API_KEY }}
+            mcpServiceToken=${{ secrets.MCP_SERVICE_TOKEN }}
+            mcpDefaultOwnerSlug=${{ vars.MCP_DEFAULT_OWNER_SLUG }}
+            googleClientId=${{ vars.GOOGLE_CLIENT_ID }}
+            googleClientSecret=${{ secrets.GOOGLE_CLIENT_SECRET }}
+            googleRedirectUri=${{ vars.GOOGLE_REDIRECT_URI }}
+            zoomAccountId=${{ vars.ZOOM_ACCOUNT_ID }}
+            zoomClientId=${{ vars.ZOOM_CLIENT_ID }}
+            zoomClientSecret=${{ secrets.ZOOM_CLIENT_SECRET }}

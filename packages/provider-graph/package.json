@@ -1,0 +1,19 @@
+{
+  "name": "@cadence/provider-graph",
+  "version": "0.0.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": { ".": { "import": "./dist/index.js", "types": "./dist/index.d.ts" } },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@cadence/shared": "workspace:*",
+    "@microsoft/microsoft-graph-client": "^3.0.7",
+    "luxon": "^3.5.0"
+  },
+  "devDependencies": { "vitest": "^2.1.0", "@types/luxon": "^3.4.0" }
+}
