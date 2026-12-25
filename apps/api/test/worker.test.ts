@@ -54,6 +54,21 @@ describe("handleReminderJob", () => {
     expect(row!.reminders_sent).toContain(1440);
   });
 
+  it("does not wait on branding refresh for a cancelled booking", async () => {
+    const email = new FakeEmailSender();
+    const id = await makeBooking("cancelled");
+    const started = Date.now();
+    await handleReminderJob(
+      db,
+      email,
+      { bookingId: id, offsetMin: 1440 },
+      "https://cadence.example.com",
+      () => new Promise<void>(() => {}),
+    );
+    expect(email.sent).toHaveLength(0);
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
   it("does not send for a cancelled booking", async () => {
     const email = new FakeEmailSender();
     const id = await makeBooking("cancelled");

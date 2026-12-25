@@ -7,6 +7,7 @@ import { inviteeReminder, renderWorkflowEmail } from "@cadence/emails";
 import type { EmailSender, EmailMessage, WorkflowStep } from "@cadence/shared";
 import type { Db } from "./db.js";
 import { REMINDERS_QUEUE, type ReminderJobData } from "./reminders.js";
+import { refreshBrandBounded } from "./services/brand-refresh.js";
 
 type ReminderData = Extract<ReminderJobData, { offsetMin: number }>;
 type WorkflowJobData = Extract<ReminderJobData, { kind: "workflow" }>;
@@ -43,13 +44,6 @@ export async function handleReminderJob(
   publicBaseUrl: string,
   refreshBrand?: () => Promise<void>,
 ): Promise<void> {
-  if (refreshBrand) {
-    try {
-      await refreshBrand();
-    } catch (err) {
-      console.error(`[reminder ${data.bookingId}] branding refresh failed`, err);
-    }
-  }
   const booking = await db.query.bookings.findFirst({
     where: eq(schema.bookings.id, data.bookingId),
   });
@@ -57,6 +51,7 @@ export async function handleReminderJob(
   if (booking.status !== "confirmed") return;              // cancelled/rescheduled
   const sent = (booking.remindersSent as number[]) ?? [];
   if (sent.includes(data.offsetMin)) return;               // already sent (idempotent)
+  await refreshBrandBounded(refreshBrand, `[reminder ${data.bookingId}]`);
 
   const et = await db.query.eventTypes.findFirst({
     where: eq(schema.eventTypes.id, booking.eventTypeId),
@@ -113,13 +108,6 @@ export async function handleWorkflowJob(
   publicBaseUrl: string,
   refreshBrand?: () => Promise<void>,
 ): Promise<void> {
-  if (refreshBrand) {
-    try {
-      await refreshBrand();
-    } catch (err) {
-      console.error(`[workflow ${data.bookingId}] branding refresh failed`, err);
-    }
-  }
   const booking = await db.query.bookings.findFirst({
     where: eq(schema.bookings.id, data.bookingId),
   });
@@ -127,6 +115,7 @@ export async function handleWorkflowJob(
   if (booking.status !== "confirmed") return;              // cancelled/rescheduled
   const sent = (booking.workflowsSent as string[]) ?? [];
   if (sent.includes(data.stepId)) return;                  // already sent (idempotent)
+  await refreshBrandBounded(refreshBrand, `[workflow ${data.bookingId}]`);
 
   const et = await db.query.eventTypes.findFirst({
     where: eq(schema.eventTypes.id, booking.eventTypeId),

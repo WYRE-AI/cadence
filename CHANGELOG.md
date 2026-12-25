@@ -48,7 +48,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Entra contact and Graph destinations keep `preferred_username` ahead of the
   mutable `email` claim. Known-subject sign-in survives a legacy case-variant
   email collision. Reminder and workflow queue work starts before branding
-  refresh.
+  refresh, queue rejections are handled immediately, and a hung branding read
+  times out instead of stalling booking or worker acknowledgements. Concurrent
+  first-time sign-in recovers by provider subject after an insert conflict.
 
 ### Changed
 

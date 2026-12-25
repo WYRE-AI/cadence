@@ -153,6 +153,136 @@ describe("provisionUser", () => {
     expect(updates[0]).toMatchObject({ email: "race@example.com", name: "Race Updated" });
   });
 
+  it("recovers a concurrent Cloudflare insert by reloading the verified provider subject", async () => {
+    const row = {
+      id: "user-insert-race",
+      entraOid: null,
+      googleSub: null,
+      cloudflareSub: "cf-insert-race",
+      email: "insert-race@example.com",
+      name: "Race",
+      slug: "insert-race",
+      timezone: "UTC",
+    };
+    const decoy = {
+      id: "user-email-decoy",
+      entraOid: "oid-decoy",
+      googleSub: null,
+      cloudflareSub: null,
+      email: "insert-race@example.com",
+      name: "Decoy",
+      slug: "insert-race-decoy",
+      timezone: "UTC",
+    };
+    let subjectLookups = 0;
+    let emailLookups = 0;
+    const fakeDb = {
+      query: {
+        users: {
+          findFirst: async () => {
+            subjectLookups += 1;
+            // First lookup is the pre-insert subject miss. Later lookups are
+            // slug availability, then the post-conflict subject reload.
+            if (subjectLookups === 1) return undefined;
+            if (subjectLookups === 2) return undefined;
+            return row;
+          },
+          findMany: async () => {
+            emailLookups += 1;
+            // Pre-insert email lookup misses so the insert race is reached.
+            // A later email lookup must not be used to recover the conflict.
+            if (emailLookups === 1) return [];
+            return [decoy];
+          },
+        },
+      },
+      insert: () => ({
+        values: () => ({
+          returning: async () => {
+            throw new Error('duplicate key value violates unique constraint "users_cloudflare_sub_unique"');
+          },
+        }),
+      }),
+      update: () => ({
+        set: (vals: Record<string, unknown>) => ({
+          where: async () => {
+            Object.assign(row, vals);
+          },
+        }),
+      }),
+    };
+    const id = await provisionUser(fakeDb as unknown as Db, {
+      provider: "cloudflare",
+      subject: "cf-insert-race",
+      email: "insert-race@example.com",
+      name: "Race Updated",
+      emailVerified: true,
+      allowEmailLink: true,
+    });
+    expect(id).toBe("user-insert-race");
+    expect(row.cloudflareSub).toBe("cf-insert-race");
+    expect(row.name).toBe("Race Updated");
+    expect(decoy.cloudflareSub).toBeNull();
+    expect(decoy.entraOid).toBe("oid-decoy");
+    expect(decoy.name).toBe("Decoy");
+  });
+
+  it("does not recover a Cloudflare insert conflict by email linking", async () => {
+    const decoy = {
+      id: "user-email-only",
+      entraOid: "oid-email-only",
+      googleSub: null,
+      cloudflareSub: null,
+      email: "email-only@example.com",
+      name: "Email Only",
+      slug: "email-only",
+      timezone: "UTC",
+    };
+    let emailLookups = 0;
+    let updated = false;
+    const conflict = new Error('duplicate key value violates unique constraint "users_email_unique"');
+    const fakeDb = {
+      query: {
+        users: {
+          findFirst: async () => undefined,
+          findMany: async () => {
+            emailLookups += 1;
+            // The pre-insert lookup misses. A post-conflict email lookup would
+            // see the other row; recovery must still rethrow, not link.
+            return emailLookups === 1 ? [] : [decoy];
+          },
+        },
+      },
+      insert: () => ({
+        values: () => ({
+          returning: async () => {
+            throw conflict;
+          },
+        }),
+      }),
+      update: () => ({
+        set: () => ({
+          where: async () => {
+            updated = true;
+          },
+        }),
+      }),
+    };
+    await expect(
+      provisionUser(fakeDb as unknown as Db, {
+        provider: "cloudflare",
+        subject: "cf-email-only",
+        email: "email-only@example.com",
+        name: "Cloudflare",
+        emailVerified: true,
+        allowEmailLink: true,
+      }),
+    ).rejects.toBe(conflict);
+    expect(updated).toBe(false);
+    expect(decoy.cloudflareSub).toBeNull();
+    expect(decoy.entraOid).toBe("oid-email-only");
+  });
+
   it("keeps sign-in working when normalizing email would collide with a legacy case variant", async () => {
     const [legacy] = await tdb.sql<{ id: string }[]>`
       INSERT INTO users (entra_oid, email, name, slug)

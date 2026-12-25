@@ -106,6 +106,10 @@ function isEmailUniqueViolation(err: unknown): boolean {
   return /users_email_unique|duplicate key/i.test(errorText(err));
 }
 
+function isUniqueViolation(err: unknown): boolean {
+  return /duplicate key|unique constraint/i.test(errorText(err));
+}
+
 /**
  * Refresh profile for a known subject. Email is normalized only when no other
  * row already holds that exact value. A legacy case-variant collision must not
@@ -171,14 +175,15 @@ export async function provisionUser(db: Db, identity: ProvisionIdentity): Promis
   }
   const byEmail = matches[0];
   if (byEmail) {
-    if (!identity.allowEmailLink) {
-      throw new Error("cannot link provider without an authoritative verified email");
-    }
     const existingSub = readSubject(byEmail, identity.provider);
     // Concurrent first sign-in: the other request may have inserted this same
-    // subject after our subject lookup. Treat that as known-subject sign-in.
+    // subject after our subject lookup. Treat that as known-subject sign-in
+    // even when this provider does not email-link.
     if (existingSub === identity.subject) {
       return refreshKnownSubject(db, byEmail, email, identity.name);
+    }
+    if (!identity.allowEmailLink) {
+      throw new Error("cannot link provider without an authoritative verified email");
     }
     if (existingSub && existingSub !== identity.subject) {
       throw new Error(SUBJECT_CONFLICT);
@@ -207,14 +212,26 @@ export async function provisionUser(db: Db, identity: ProvisionIdentity): Promis
     return byEmail.id;
   }
 
-  const [created] = await db
-    .insert(schema.users)
-    .values({
-      email,
-      name: identity.name,
-      slug: await availableSlug(db, email),
-      ...subjectValue(identity.provider, identity.subject),
-    })
-    .returning({ id: schema.users.id });
-  return created!.id;
+  try {
+    const [created] = await db
+      .insert(schema.users)
+      .values({
+        email,
+        name: identity.name,
+        slug: await availableSlug(db, email),
+        ...subjectValue(identity.provider, identity.subject),
+      })
+      .returning({ id: schema.users.id });
+    return created!.id;
+  } catch (err) {
+    // Concurrent first sign-in can lose the insert race on the provider
+    // subject. Recover only by that verified (provider, subject) — never by
+    // email linking. Any other insert failure is rethrown.
+    if (!isUniqueViolation(err)) throw err;
+    const raced = await db.query.users.findFirst({
+      where: eq(subjectColumn(identity.provider), identity.subject),
+    });
+    if (raced) return refreshKnownSubject(db, raced, email, identity.name);
+    throw err;
+  }
 }

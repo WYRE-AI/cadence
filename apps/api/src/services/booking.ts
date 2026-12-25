@@ -8,6 +8,7 @@ import type { RenderedEmail } from "@cadence/emails";
 import type { Db } from "../db.js";
 import type { SlotHolder } from "../redis.js";
 import { getAvailability, type ProviderResolver } from "./availability.js";
+import { refreshBrandBounded } from "./brand-refresh.js";
 
 type ResolvedProvider = Awaited<ReturnType<ProviderResolver>>;
 
@@ -79,12 +80,8 @@ export interface NotifyDeps {
 
 /** Branding reload is best-effort and must not skip reminder schedule/cancel. */
 async function refreshBrandBestEffort(notify: NotifyDeps, label: string): Promise<void> {
-  if (!notify.refreshBrand || notify.suppressBookingEmails) return;
-  try {
-    await notify.refreshBrand();
-  } catch (err) {
-    console.error(`${label} branding refresh failed`, err);
-  }
+  if (notify.suppressBookingEmails) return;
+  await refreshBrandBounded(notify.refreshBrand, label);
 }
 
 const EXCLUSIVE = new Set(["ONE_ON_ONE", "ROUND_ROBIN", "COLLECTIVE"]);
@@ -364,7 +361,9 @@ export async function createBooking(
         ...((et.workflows ?? []) as WorkflowStep[])
           .filter((s) => startMs.plus({ minutes: s.offsetMin }).toMillis() > nowMs)
           .map((s) => notify.reminders.scheduleWorkflow(result.id, s.id, startMs.plus({ minutes: s.offsetMin }).toUTC().toISO()!)),
-      ]);
+      ]).catch((err) => {
+        console.error(`[booking ${result.id}] reminder scheduling failed (booking committed)`, err);
+      });
 
       await refreshBrandBestEffort(notify, `[booking ${result.id}]`);
       const hostUsers = await Promise.all(match.hostIds.map((id) => loadUser(db, id)));
@@ -456,7 +455,9 @@ export async function cancelBooking(
 
     // Cancel queued work before any branding read so a slow refresh cannot
     // leave reminders/workflows attached to a cancelled booking.
-    cancelWork = notify.reminders.cancelAll(booking.id);
+    cancelWork = notify.reminders.cancelAll(booking.id).catch((err) => {
+      console.error(`[booking ${booking.id}] reminder cancellation failed`, err);
+    });
     await refreshBrandBestEffort(notify, `[booking ${booking.id}]`);
     const cancelEmails = notify.suppressBookingEmails
       ? []
