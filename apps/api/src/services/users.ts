@@ -20,7 +20,7 @@ export interface ProvisionIdentity {
    * ownership:
    * - Google Workspace: `email_verified` plus matching `hd`
    * - Cloudflare Access: email from the verified Access JWT
-   * - Entra: ID token `email` claim present (preferred_username alone is not enough)
+   * - Entra: never (match existing hosts by oid only)
    * Known-subject sign-in does not use this flag.
    */
   allowEmailLink: boolean;

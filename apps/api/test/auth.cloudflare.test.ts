@@ -13,6 +13,7 @@ import {
 } from "../src/auth/cloudflare.js";
 import { loadConfig } from "../src/config.js";
 import { authRoutes, type AuthDeps } from "../src/routes/auth.js";
+import { signSession } from "../src/auth/session.js";
 
 const TEAM = "https://acme.cloudflareaccess.com";
 const AUD = "policy-aud-tag";
@@ -358,6 +359,97 @@ describe("cloudflare auth routes", () => {
     expect(second.statusCode).toBe(200);
     expect(jwksCalls).toBe(2);
     expect(fake.users).toHaveLength(1);
+    await app.close();
+  });
+
+  it("does not auto-exchange an Access JWT on /me when autoExchange is false", async () => {
+    const { sign, jwks } = await setup();
+    const token = await sign({ sub: "cf-mixed", email: "mixed@acme.com", name: "Mixed" });
+    const fake = makeFakeDb();
+    const app = Fastify({ logger: false });
+    await app.register(cookie, { secret: "s".repeat(48) });
+    await authRoutes(app, {
+      webBaseUrl: "http://localhost:5173",
+      sessionSecret: "s".repeat(48),
+      tokenEncKey: Buffer.alloc(32, 1).toString("base64"),
+      secureCookies: false,
+      db: fake.db,
+      entra: {
+        tenantId: "t",
+        clientId: "c",
+        redirectUri: "http://localhost:3000/v1/auth/callback",
+        exchange: async () => {
+          throw new Error("unused");
+        },
+        verifyIdToken: async () => {
+          throw new Error("unused");
+        },
+      },
+      cloudflare: { teamDomain: TEAM, aud: AUD, allowedDomains: ["acme.com"], jwks, autoExchange: false },
+    });
+    const res = await app.inject({
+      method: "GET",
+      url: "/v1/auth/me",
+      headers: { "cf-access-jwt-assertion": token },
+    });
+    expect(res.statusCode).toBe(401);
+    expect(fake.users).toHaveLength(0);
+    await app.close();
+  });
+
+  it("skips /me Access auto-exchange after a non-Cloudflare logout until explicit login", async () => {
+    const { sign, jwks } = await setup();
+    const token = await sign({ sub: "cf-after-logout", email: "after@acme.com", name: "After" });
+    const fake = makeFakeDb();
+    const app = Fastify({ logger: false });
+    await app.register(cookie, { secret: "s".repeat(48) });
+    await authRoutes(app, {
+      webBaseUrl: "http://localhost:5173",
+      sessionSecret: "s".repeat(48),
+      tokenEncKey: Buffer.alloc(32, 1).toString("base64"),
+      secureCookies: false,
+      db: fake.db,
+      entra: {
+        tenantId: "t",
+        clientId: "c",
+        redirectUri: "http://localhost:3000/v1/auth/callback",
+        exchange: async () => {
+          throw new Error("unused");
+        },
+        verifyIdToken: async () => {
+          throw new Error("unused");
+        },
+      },
+      cloudflare: { teamDomain: TEAM, aud: AUD, allowedDomains: ["acme.com"], jwks },
+    });
+    const entraSession = await signSession({ userId: "user-entra", authProvider: "entra" }, "s".repeat(48));
+    const logout = await app.inject({
+      method: "POST",
+      url: "/v1/auth/logout",
+      cookies: { cadence_session: entraSession },
+    });
+    expect(logout.statusCode).toBe(204);
+    const skip = logout.cookies.find((c) => c.name === "cadence_no_auto_cf");
+    expect(skip?.value).toBe("1");
+
+    const me = await app.inject({
+      method: "GET",
+      url: "/v1/auth/me",
+      headers: { "cf-access-jwt-assertion": token },
+      cookies: { cadence_no_auto_cf: "1" },
+    });
+    expect(me.statusCode).toBe(401);
+    expect(fake.users).toHaveLength(0);
+
+    const login = await app.inject({
+      method: "GET",
+      url: "/v1/auth/cloudflare/login",
+      headers: { "cf-access-jwt-assertion": token },
+      cookies: { cadence_no_auto_cf: "1" },
+    });
+    expect(login.statusCode).toBe(302);
+    const cleared = login.cookies.find((c) => c.name === "cadence_no_auto_cf");
+    expect(cleared?.value === "" || cleared?.value == null || Number(cleared?.maxAge) === 0).toBe(true);
     await app.close();
   });
 });

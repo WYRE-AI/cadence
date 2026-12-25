@@ -28,6 +28,21 @@ beforeAll(async () => {
 afterAll(async () => { await tdb?.stop(); });
 
 describe("handleReminderJob", () => {
+  it("still sends a reminder when branding refresh fails", async () => {
+    const email = new FakeEmailSender();
+    const id = await makeBooking("confirmed");
+    await handleReminderJob(
+      db,
+      email,
+      { bookingId: id, offsetMin: 1440 },
+      "https://cadence.example.com",
+      async () => {
+        throw new Error("branding db down");
+      },
+    );
+    expect(email.sent).toHaveLength(1);
+  });
+
   it("sends a reminder for a confirmed booking and records the offset", async () => {
     const email = new FakeEmailSender();
     const id = await makeBooking("confirmed");

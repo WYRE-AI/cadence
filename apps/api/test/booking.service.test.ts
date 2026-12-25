@@ -252,6 +252,41 @@ describe("booking notifications", () => {
     expect(email.sent.length).toBeGreaterThanOrEqual(1); // invitee + host cancel
   });
 
+  it("still schedules reminders when branding refresh fails", async () => {
+    const email = new FakeEmailSender();
+    const reminders = new MemoryReminderScheduler();
+    const provider = new FakeProvider();
+    const resolve = async () => ({ provider, externalId: "h@example.com", accessToken: "t" });
+    const notify = {
+      email,
+      reminders,
+      publicBaseUrl: "https://cadence.example.com",
+      refreshBrand: async () => {
+        throw new Error("branding db down");
+      },
+    };
+    await tdb.sql`UPDATE event_types SET workflows = ${tdb.sql.json([
+      { id: "wf-brand", offsetMin: -60, recipient: "invitee", subject: "Prep", body: "Soon" },
+    ])} WHERE id = ${eventTypeId}`;
+    try {
+      const res = await createBooking(db, new MemorySlotHolder(), resolve,
+        {
+          ...baseInput,
+          eventTypeId,
+          inviteeEmail: "brand-fail@example.com",
+          start: "2026-07-06T09:00:00.000Z",
+          end: "2026-07-06T09:30:00.000Z",
+        }, notify);
+      expect(res.id).toBeTruthy();
+      expect(reminders.scheduled.some((s) => s.bookingId === res.id)).toBe(true);
+      expect(reminders.scheduledWorkflows.some((s) => s.bookingId === res.id && s.stepId === "wf-brand")).toBe(true);
+      await cancelBooking(db, resolve, res.cancelToken, notify);
+      expect(reminders.cancelled).toContain(res.id);
+    } finally {
+      await tdb.sql`UPDATE event_types SET workflows = '[]'::jsonb WHERE id = ${eventTypeId}`;
+    }
+  });
+
   it("does not fail the booking when the email sender throws (best-effort isolation)", async () => {
     const throwingEmail = { send: async () => { throw new Error("resend down"); } };
     const reminders = new MemoryReminderScheduler();

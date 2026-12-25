@@ -3,6 +3,7 @@ import { buildApp } from "./app.js";
 import {
   loadConfig,
   isEntraEnabled,
+  isEntraAuthEnabled,
   isGoogleWorkspaceAuthEnabled,
   isCloudflareAccessEnabled,
   googleAuthAllowedDomains,
@@ -101,7 +102,7 @@ const authDeps: AuthDeps = {
     : undefined,
 };
 
-if (isEntraEnabled(config)) {
+if (isEntraAuthEnabled(config)) {
   authDeps.entra = {
     tenantId: config.ENTRA_TENANT_ID,
     clientId: config.ENTRA_CLIENT_ID,

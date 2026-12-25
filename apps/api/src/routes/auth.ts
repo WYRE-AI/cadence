@@ -86,6 +86,7 @@ export interface AuthDeps {
 }
 
 const SESSION_COOKIE = "cadence_session";
+const NO_AUTO_CF_COOKIE = "cadence_no_auto_cf";
 const STATE_COOKIE = "cadence_oauth_state";
 const GOOGLE_STATE_COOKIE = "cadence_google_state";
 const GW_STATE_COOKIE = "cadence_gw_oauth_state";
@@ -131,6 +132,7 @@ async function mintSession(
 ): Promise<void> {
   const session = await signSession({ userId, authProvider }, deps.sessionSecret);
   reply.setCookie(SESSION_COOKIE, session, cookieOpts(deps.secureCookies));
+  reply.clearCookie(NO_AUTO_CF_COOKIE, { path: "/" });
 }
 
 export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<void> {
@@ -190,9 +192,9 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
           email: claims.email,
           name: claims.name,
           emailVerified: true,
-          // Link by email only when the ID token carries the `email` claim.
-          // preferred_username alone is not treated as mailbox ownership.
-          allowEmailLink: claims.emailClaimPresent === true,
+          // Entra `email` is not proof of mailbox ownership (Microsoft: do not
+          // use it for authorization). Match existing hosts by oid only.
+          allowEmailLink: false,
         });
 
         const expiresAt = Date.now() + tokens.expiresIn * 1000;
@@ -375,6 +377,11 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
         logoutUrl: cloudflareLogoutUrl(deps.cloudflare.teamDomain),
       });
     }
+    // Mixed-provider: Access JWT may still be present after an Entra/Google
+    // logout. Skip /me auto-exchange until the user signs in again.
+    if (deps.cloudflare && authProvider && authProvider !== "cloudflare") {
+      reply.setCookie(NO_AUTO_CF_COOKIE, "1", cookieOpts(deps.secureCookies));
+    }
     return reply.code(204).send();
   });
 
@@ -383,7 +390,8 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
     if (!token) {
       // Optional seamless Access exchange: behind Cloudflare Access with no
       // Cadence session yet, mint one from the verified JWT.
-      if (deps.cloudflare?.autoExchange !== false && deps.cloudflare && cloudflareVerify) {
+      const skipAutoCf = req.cookies[NO_AUTO_CF_COOKIE] === "1";
+      if (!skipAutoCf && deps.cloudflare?.autoExchange !== false && deps.cloudflare && cloudflareVerify) {
         const cfJwt = extractCloudflareJwt(
           req.headers as Record<string, string | string[] | undefined>,
           req.cookies as Record<string, string | undefined>,

@@ -77,6 +77,16 @@ export interface NotifyDeps {
   refreshBrand?: () => Promise<void>;
 }
 
+/** Branding reload is best-effort and must not skip reminder schedule/cancel. */
+async function refreshBrandBestEffort(notify: NotifyDeps, label: string): Promise<void> {
+  if (!notify.refreshBrand || notify.suppressBookingEmails) return;
+  try {
+    await notify.refreshBrand();
+  } catch (err) {
+    console.error(`${label} branding refresh failed`, err);
+  }
+}
+
 const EXCLUSIVE = new Set(["ONE_ON_ONE", "ROUND_ROBIN", "COLLECTIVE"]);
 
 /** Convert a rendered email + recipient into an EmailMessage. */
@@ -340,7 +350,7 @@ export async function createBooking(
 
     // Send notifications (best-effort — do not throw on failure)
     try {
-      if (notify.refreshBrand) await notify.refreshBrand();
+      await refreshBrandBestEffort(notify, `[booking ${result.id}]`);
       const hostUsers = await Promise.all(match.hostIds.map((id) => loadUser(db, id)));
       const primaryHost = hostUsers[0] ?? { name: "Host", email: "" };
       const location = locationValue(et.location);
@@ -439,7 +449,7 @@ export async function cancelBooking(
       location: locationValue(et?.location),
     };
 
-    if (notify.refreshBrand) await notify.refreshBrand();
+    await refreshBrandBestEffort(notify, `[booking ${booking.id}]`);
     const cancelEmails = notify.suppressBookingEmails
       ? []
       : [
@@ -515,7 +525,7 @@ export async function rescheduleBooking(
       location: locationValue(et?.location),
       answers: carryAnswers,
     };
-    if (notify.refreshBrand) await notify.refreshBrand();
+    await refreshBrandBestEffort(notify, `[booking ${created.id}]`);
     await Promise.all([
       notify.email.send(toMessage(inviteeReschedule(ri), booking.inviteeEmail)),
       host.email ? notify.email.send(toMessage(hostNewBooking(ri), host.email)) : Promise.resolve(),

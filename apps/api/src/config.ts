@@ -47,6 +47,11 @@ const schema = z.object({
   ENTRA_CLIENT_ID: z.string().default(""),
   ENTRA_CLIENT_SECRET: z.string().default(""),
   ENTRA_REDIRECT_URI: z.string().default("http://localhost:3000/v1/auth/callback"),
+  /**
+   * When false, keep ENTRA_* for Microsoft 365 token refresh but do not register
+   * Entra staff login. Default true preserves existing Entra-only deployments.
+   */
+  ENTRA_AUTH_ENABLED: z.string().default("true"),
   /** Google Calendar connect (not staff login). */
   GOOGLE_CLIENT_ID: z.string().default(""),
   GOOGLE_CLIENT_SECRET: z.string().default(""),
@@ -125,8 +130,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return config;
 }
 
+/** True when Microsoft Graph refresh credentials are configured. */
 export function isEntraEnabled(c: Config): boolean {
   return !!(c.ENTRA_TENANT_ID && c.ENTRA_CLIENT_ID && c.ENTRA_CLIENT_SECRET);
+}
+
+function envFlagEnabled(value: string): boolean {
+  const v = value.trim().toLowerCase();
+  return v !== "false" && v !== "0" && v !== "off" && v !== "no";
+}
+
+/** True when Entra staff login should be registered (credentials + flag). */
+export function isEntraAuthEnabled(c: Config): boolean {
+  return isEntraEnabled(c) && envFlagEnabled(c.ENTRA_AUTH_ENABLED);
 }
 
 export function isGoogleWorkspaceAuthEnabled(c: Config): boolean {
@@ -139,7 +155,7 @@ export function isCloudflareAccessEnabled(c: Config): boolean {
 
 export function enabledAuthProviders(c: Config): Array<"entra" | "google" | "cloudflare"> {
   const out: Array<"entra" | "google" | "cloudflare"> = [];
-  if (isEntraEnabled(c)) out.push("entra");
+  if (isEntraAuthEnabled(c)) out.push("entra");
   if (isGoogleWorkspaceAuthEnabled(c)) out.push("google");
   if (isCloudflareAccessEnabled(c)) out.push("cloudflare");
   return out;

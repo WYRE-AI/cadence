@@ -300,7 +300,7 @@ describe("auth callback slug generation", () => {
     await app.close();
   });
 
-  it("does not link onto an existing email when the ID token has no email claim", async () => {
+  it("does not link onto an existing Google-only account even when the ID token has an email claim", async () => {
     const fake = makeFakeDb();
     fake.users.push({
       id: "user-0",
@@ -317,11 +317,38 @@ describe("auth callback slug generation", () => {
       oid: "oid-new",
       email: "host@example.com",
       name: "Host",
-      emailClaimPresent: false,
+      emailClaimPresent: true,
     });
     expect(res.statusCode).toBe(400);
     expect(fake.users).toHaveLength(1);
     expect(fake.users[0]?.entraOid).toBeNull();
+    expect(fake.users[0]?.googleSub).toBe("g-existing");
+    await app.close();
+  });
+
+  it("does not link onto an existing Cloudflare-only account by email", async () => {
+    const fake = makeFakeDb();
+    fake.users.push({
+      id: "user-0",
+      entraOid: null,
+      googleSub: null,
+      cloudflareSub: "cf-existing",
+      email: "cf-host@example.com",
+      name: "CF Host",
+      slug: "cf-host",
+      timezone: "UTC",
+    });
+    const { app, login } = await makeAuthApp(fake.db);
+    const res = await login({
+      oid: "oid-cf",
+      email: "cf-host@example.com",
+      name: "CF Host",
+      emailClaimPresent: true,
+    });
+    expect(res.statusCode).toBe(400);
+    expect(fake.users).toHaveLength(1);
+    expect(fake.users[0]?.entraOid).toBeNull();
+    expect(fake.users[0]?.cloudflareSub).toBe("cf-existing");
     await app.close();
   });
 });

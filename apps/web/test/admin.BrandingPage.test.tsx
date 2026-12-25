@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { BrandingPage } from "../src/pages/admin/BrandingPage.js";
@@ -47,6 +47,11 @@ function api(over: Partial<AdminApiClient> = {}): AdminApiClient {
   } as unknown as AdminApiClient;
 }
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
 describe("BrandingPage", () => {
   it("does not overwrite edits made before getBranding resolves", async () => {
     let resolveBranding: (v: Awaited<ReturnType<AdminApiClient["getBranding"]>>) => void = () => {};
@@ -79,6 +84,28 @@ describe("BrandingPage", () => {
   });
 
   it("renders the fallback mark when the draft logo URL is cleared", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo) => {
+        if (String(input).includes("/v1/branding")) {
+          return {
+            ok: true,
+            json: async () => ({
+              brandName: "SavedBrand",
+              tagline: "",
+              logoUrl: "https://cdn.example.com/logo.png",
+              websiteUrl: "",
+              supportEmail: "cadence@example.com",
+              primaryColor: "#EDE947",
+              accentColor: "#00C9DB",
+              footerText: "",
+              hasOverrides: true,
+            }),
+          };
+        }
+        return { ok: false, status: 404 };
+      }),
+    );
     const client = api();
     render(
       <BrandProvider>

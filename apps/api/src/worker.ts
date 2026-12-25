@@ -43,7 +43,13 @@ export async function handleReminderJob(
   publicBaseUrl: string,
   refreshBrand?: () => Promise<void>,
 ): Promise<void> {
-  if (refreshBrand) await refreshBrand();
+  if (refreshBrand) {
+    try {
+      await refreshBrand();
+    } catch (err) {
+      console.error(`[reminder ${data.bookingId}] branding refresh failed`, err);
+    }
+  }
   const booking = await db.query.bookings.findFirst({
     where: eq(schema.bookings.id, data.bookingId),
   });
@@ -107,7 +113,13 @@ export async function handleWorkflowJob(
   publicBaseUrl: string,
   refreshBrand?: () => Promise<void>,
 ): Promise<void> {
-  if (refreshBrand) await refreshBrand();
+  if (refreshBrand) {
+    try {
+      await refreshBrand();
+    } catch (err) {
+      console.error(`[workflow ${data.bookingId}] branding refresh failed`, err);
+    }
+  }
   const booking = await db.query.bookings.findFirst({
     where: eq(schema.bookings.id, data.bookingId),
   });
