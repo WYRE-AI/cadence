@@ -64,7 +64,16 @@ describe("microsoftJwksUrl", () => {
 // Callback slug generation (containerless: fake drizzle db, real authRoutes)
 // ---------------------------------------------------------------------------
 
-type UserRow = { id: string; entraOid: string; email: string; name: string; slug: string; timezone: string };
+type UserRow = {
+  id: string;
+  entraOid: string | null;
+  googleSub: string | null;
+  cloudflareSub: string | null;
+  email: string;
+  name: string;
+  slug: string;
+  timezone: string;
+};
 
 /**
  * Minimal in-memory stand-in for the drizzle Db used by authRoutes. It
@@ -78,7 +87,14 @@ function makeFakeDb() {
   let seq = 0;
 
   const FIELDS: Record<string, keyof UserRow> = {
-    id: "id", entra_oid: "entraOid", email: "email", name: "name", slug: "slug", timezone: "timezone",
+    id: "id",
+    entra_oid: "entraOid",
+    google_sub: "googleSub",
+    cloudflare_sub: "cloudflareSub",
+    email: "email",
+    name: "name",
+    slug: "slug",
+    timezone: "timezone",
   };
 
   function parseEq(where: unknown): { key: keyof UserRow; value: unknown } {
@@ -99,11 +115,13 @@ function makeFakeDb() {
   };
 
   function insertUser(vals: Partial<UserRow>, conflictSet?: Partial<UserRow>): UserRow {
-    const byOid = users.find((u) => u.entraOid === vals.entraOid);
-    if (byOid) {
-      if (!conflictSet) throw new Error('duplicate key value violates unique constraint "users_entra_oid_unique"');
-      Object.assign(byOid, conflictSet);
-      return byOid;
+    if (vals.entraOid != null) {
+      const byOid = users.find((u) => u.entraOid === vals.entraOid);
+      if (byOid) {
+        if (!conflictSet) throw new Error('duplicate key value violates unique constraint "users_entra_oid_unique"');
+        Object.assign(byOid, conflictSet);
+        return byOid;
+      }
     }
     if (users.some((u) => u.slug === vals.slug)) {
       throw new Error('duplicate key value violates unique constraint "users_slug_unique"');
@@ -111,7 +129,17 @@ function makeFakeDb() {
     if (users.some((u) => u.email === vals.email)) {
       throw new Error('duplicate key value violates unique constraint "users_email_unique"');
     }
-    const row = { id: `user-${++seq}`, timezone: "UTC", ...vals } as UserRow;
+    const row: UserRow = {
+      id: `user-${++seq}`,
+      timezone: "UTC",
+      entraOid: null,
+      googleSub: null,
+      cloudflareSub: null,
+      email: "",
+      name: "",
+      slug: "",
+      ...vals,
+    };
     users.push(row);
     return row;
   }
@@ -177,16 +205,18 @@ async function makeAuthApp(db: AuthDeps["db"]) {
   await app.register(cookie, { secret: "s".repeat(48) });
   const exchange: TokenExchanger = async () => ({ idToken: "idt", accessToken: "at", refreshToken: "rt", expiresIn: 3600 });
   await authRoutes(app, {
-    tenantId: TENANT,
-    clientId: CLIENT,
-    redirectUri: "http://localhost:3000/v1/auth/callback",
     webBaseUrl: "http://localhost:5173",
     sessionSecret: "s".repeat(48),
     tokenEncKey: Buffer.alloc(32, 1).toString("base64"),
     secureCookies: false,
-    exchange,
-    verifyIdToken: async () => ({ ...current }),
     db,
+    entra: {
+      tenantId: TENANT,
+      clientId: CLIENT,
+      redirectUri: "http://localhost:3000/v1/auth/callback",
+      exchange,
+      verifyIdToken: async () => ({ ...current }),
+    },
   });
   const login = (claims: EntraClaims) => {
     Object.assign(current, claims);
@@ -214,7 +244,16 @@ describe("auth callback slug generation", () => {
     const fake = makeFakeDb();
     // Existing user holds the "dana" slug under a different email so the unique
     // email constraint does not fire — only the slug collision path is under test.
-    fake.users.push({ id: "user-0", entraOid: "oid-existing", email: "existing@example.com", name: "Dana W", slug: "dana", timezone: "UTC" });
+    fake.users.push({
+      id: "user-0",
+      entraOid: "oid-existing",
+      googleSub: null,
+      cloudflareSub: null,
+      email: "existing@example.com",
+      name: "Dana W",
+      slug: "dana",
+      timezone: "UTC",
+    });
     const { app, login } = await makeAuthApp(fake.db);
 
     const second = await login({ oid: "oid-2", email: "dana@example.com", name: "Dana E" });

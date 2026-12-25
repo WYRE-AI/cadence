@@ -1,8 +1,16 @@
-import type { BookingPolicy, DailyWindow, DateOverride, RoutingRule, RoutingFallback } from "@cadence/shared";
+import type {
+  BookingPolicy,
+  DailyWindow,
+  DateOverride,
+  RoutingRule,
+  RoutingFallback,
+  ResolvedBranding,
+  BrandingOverridesInput,
+} from "@cadence/shared";
 import type { IntakeQuestion, WorkflowStep } from "./types.js";
 import type { PastBooking } from "./outcomes.js";
 
-export interface Me { id: string; email: string; name: string; slug: string; }
+export interface Me { id: string; email: string; name: string; slug: string; authProvider?: string; }
 
 export interface EventType {
   id: string; slug: string; title: string; description?: string | null; policy: BookingPolicy;
@@ -148,6 +156,9 @@ export interface AdminApiClient {
   connectCaldav(input: CaldavConnectInput): Promise<Calendar>;
   /** The server route a "Connect Google Calendar" button navigates to (302s to Google). */
   googleConnectUrl(): string;
+  getBranding(): Promise<ResolvedBranding>;
+  saveBranding(input: BrandingOverridesInput): Promise<ResolvedBranding>;
+  resetBranding(): Promise<ResolvedBranding>;
 }
 
 export function httpAdminClient(baseUrl = ""): AdminApiClient {
@@ -218,5 +229,22 @@ export function httpAdminClient(baseUrl = ""): AdminApiClient {
       return (await jsonWithCode(await post("/v1/admin/calendars/caldav", input))).calendar;
     },
     googleConnectUrl() { return `${baseUrl}/v1/admin/calendars/google/connect`; },
+    async getBranding() {
+      return json(await fetch(`${baseUrl}/v1/branding`, { credentials: "include" }));
+    },
+    async saveBranding(input) {
+      return json(await fetch(`${baseUrl}/v1/admin/branding`, {
+        method: "PUT",
+        credentials: "include",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(input),
+      }));
+    },
+    async resetBranding() {
+      return json(await fetch(`${baseUrl}/v1/admin/branding`, {
+        method: "DELETE",
+        credentials: "include",
+      }));
+    },
   };
 }

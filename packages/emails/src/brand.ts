@@ -1,15 +1,20 @@
 import { normalizeHttpUrl } from "@cadence/shared";
 
 /** White-label brand settings for transactional emails.
- *  Call `configureEmailBrand` from the API process at startup so env-driven
- *  values apply. Defaults are generic Cadence — no third-party logo host.
- *  Logo/website URLs must be http(s); other schemes are ignored (empty). */
+ *  Call `configureEmailBrand` from the API process at startup (and after admin
+ *  branding updates) so env + DB-driven values apply. Defaults are generic
+ *  Cadence — no third-party logo host. Logo/website URLs must be http(s);
+ *  other schemes are ignored (empty). */
 
 export interface EmailBrand {
   name: string;
   logoUrl: string;
   websiteUrl: string;
   footerLabel: string;
+  /** Optional #RRGGBB used for accent rules/links in HTML email. */
+  accentColor: string;
+  /** Optional #RRGGBB used for primary CTA background. */
+  primaryColor: string;
 }
 
 const defaults: EmailBrand = {
@@ -17,6 +22,8 @@ const defaults: EmailBrand = {
   logoUrl: "",
   websiteUrl: "",
   footerLabel: "Cadence",
+  accentColor: "#00C9DB",
+  primaryColor: "#EDE947",
 };
 
 let current: EmailBrand = { ...defaults };

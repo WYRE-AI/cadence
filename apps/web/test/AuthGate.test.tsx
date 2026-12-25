@@ -10,7 +10,7 @@ function fakeApi(over: Partial<AdminApiClient> = {}): AdminApiClient {
     listEventTypes: vi.fn(), listUsers: vi.fn(), createEventType: vi.fn(), updateEventType: vi.fn(),
     getAvailability: vi.fn(), saveAvailability: vi.fn(),
     listPolls: vi.fn(), getPoll: vi.fn(), createPoll: vi.fn(), finalizePoll: vi.fn(), cancelPoll: vi.fn(),
-    listRoutingForms: vi.fn(), getRoutingForm: vi.fn(), createRoutingForm: vi.fn(), updateRoutingForm: vi.fn(), listCalendars: vi.fn(), disconnectCalendar: vi.fn(), setPrimaryCalendar: vi.fn(), connectCaldav: vi.fn(), googleConnectUrl: vi.fn(() => ""), getAnalytics: vi.fn(), listPastBookings: vi.fn(), ...over,
+    listRoutingForms: vi.fn(), getRoutingForm: vi.fn(), createRoutingForm: vi.fn(), updateRoutingForm: vi.fn(), listCalendars: vi.fn(), disconnectCalendar: vi.fn(), setPrimaryCalendar: vi.fn(), connectCaldav: vi.fn(), googleConnectUrl: vi.fn(() => ""), getBranding: vi.fn(async () => ({ brandName: "Cadence", tagline: "", logoUrl: "", websiteUrl: "", supportEmail: "cadence@example.com", primaryColor: "#EDE947", accentColor: "#00C9DB", footerText: "", hasOverrides: false })), saveBranding: vi.fn(), resetBranding: vi.fn(), getAnalytics: vi.fn(), listPastBookings: vi.fn(), ...over,
   };
 }
 function renderGate(api: AdminApiClient, onUnauth = vi.fn()) {

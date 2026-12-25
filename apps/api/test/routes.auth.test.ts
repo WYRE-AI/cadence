@@ -28,10 +28,12 @@ async function appWithAuth() {
   return buildApp({
     config: loadConfig({ TOKEN_ENC_KEY: Buffer.alloc(32, 1).toString("base64"), SESSION_SECRET: "s".repeat(48) }),
     authDeps: {
-      tenantId: TENANT, clientId: CLIENT, redirectUri: "http://localhost:3000/v1/auth/callback",
       webBaseUrl: "http://localhost:5173", sessionSecret: "s".repeat(48),
-      tokenEncKey: Buffer.alloc(32, 1).toString("base64"), secureCookies: false,
-      exchange, verifyIdToken: makeIdTokenVerifier({ tenantId: TENANT, clientId: CLIENT, jwks }), db,
+      tokenEncKey: Buffer.alloc(32, 1).toString("base64"), secureCookies: false, db,
+      entra: {
+        tenantId: TENANT, clientId: CLIENT, redirectUri: "http://localhost:3000/v1/auth/callback",
+        exchange, verifyIdToken: makeIdTokenVerifier({ tenantId: TENANT, clientId: CLIENT, jwks }),
+      },
     },
     adminDeps: { db, sessionSecret: "s".repeat(48), createBooking: async () => { throw new Error("unused in this test"); } },
   });
@@ -89,12 +91,13 @@ describe("auth BFF flow", () => {
     const app = await buildApp({
       config: loadConfig({ TOKEN_ENC_KEY: Buffer.alloc(32, 1).toString("base64"), SESSION_SECRET: "s".repeat(48) }),
       authDeps: {
-        tenantId: TENANT, clientId: CLIENT, redirectUri: "http://localhost:3000/v1/auth/callback",
         webBaseUrl: "http://localhost:5173", sessionSecret: "s".repeat(48),
-        tokenEncKey: Buffer.alloc(32, 1).toString("base64"), secureCookies: false,
-        exchange: failingExchange,
-        verifyIdToken: makeIdTokenVerifier({ tenantId: TENANT, clientId: CLIENT, jwks }),
-        db,
+        tokenEncKey: Buffer.alloc(32, 1).toString("base64"), secureCookies: false, db,
+        entra: {
+          tenantId: TENANT, clientId: CLIENT, redirectUri: "http://localhost:3000/v1/auth/callback",
+          exchange: failingExchange,
+          verifyIdToken: makeIdTokenVerifier({ tenantId: TENANT, clientId: CLIENT, jwks }),
+        },
       },
       adminDeps: { db, sessionSecret: "s".repeat(48), createBooking: async () => { throw new Error("unused in this test"); } },
     });

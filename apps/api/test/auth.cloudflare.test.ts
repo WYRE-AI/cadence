@@ -1,0 +1,333 @@
+import { describe, it, expect } from "vitest";
+import { SignJWT, exportJWK, generateKeyPair, createLocalJWKSet } from "jose";
+import Fastify from "fastify";
+import cookie from "@fastify/cookie";
+import { Column, Param, type SQL } from "drizzle-orm";
+import * as schema from "@cadence/db";
+import {
+  normalizeCloudflareTeamDomain,
+  CloudflareTeamDomainError,
+  extractCloudflareJwt,
+  makeCloudflareAccessVerifier,
+  cloudflareLogoutUrl,
+} from "../src/auth/cloudflare.js";
+import { loadConfig } from "../src/config.js";
+import { authRoutes, type AuthDeps } from "../src/routes/auth.js";
+
+const TEAM = "https://acme.cloudflareaccess.com";
+const AUD = "policy-aud-tag";
+
+async function setup() {
+  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const jwk = await exportJWK(publicKey);
+  jwk.kid = "cf1";
+  jwk.alg = "RS256";
+  const jwks = createLocalJWKSet({ keys: [jwk] });
+  const verify = makeCloudflareAccessVerifier({
+    teamDomain: TEAM,
+    aud: AUD,
+    jwks,
+  });
+  const sign = (claims: Record<string, unknown>, extra?: {
+    iss?: string;
+    aud?: string | string[];
+    exp?: string;
+    alg?: "RS256" | "HS256";
+    key?: CryptoKey;
+  }) =>
+    new SignJWT(claims)
+      .setProtectedHeader({ alg: extra?.alg ?? "RS256", kid: "cf1" })
+      .setIssuer(extra?.iss ?? TEAM)
+      .setAudience(extra?.aud ?? AUD)
+      .setIssuedAt()
+      .setExpirationTime(extra?.exp ?? "5m")
+      .sign(extra?.key ?? privateKey);
+  return { verify, sign, jwks, privateKey };
+}
+
+describe("normalizeCloudflareTeamDomain", () => {
+  it("accepts bare host and https URL", () => {
+    expect(normalizeCloudflareTeamDomain("acme.cloudflareaccess.com")).toBe(TEAM);
+    expect(normalizeCloudflareTeamDomain("https://acme.cloudflareaccess.com")).toBe(TEAM);
+    expect(normalizeCloudflareTeamDomain("https://acme.cloudflareaccess.com/")).toBe(TEAM);
+  });
+
+  it("rejects path, query, http, credentials, and IP literals", () => {
+    expect(() => normalizeCloudflareTeamDomain("https://acme.cloudflareaccess.com/cdn-cgi")).toThrow(CloudflareTeamDomainError);
+    expect(() => normalizeCloudflareTeamDomain("https://acme.cloudflareaccess.com?x=1")).toThrow(CloudflareTeamDomainError);
+    expect(() => normalizeCloudflareTeamDomain("http://acme.cloudflareaccess.com")).toThrow(CloudflareTeamDomainError);
+    expect(() => normalizeCloudflareTeamDomain("https://user:pass@acme.cloudflareaccess.com")).toThrow(CloudflareTeamDomainError);
+    expect(() => normalizeCloudflareTeamDomain("https://127.0.0.1")).toThrow(CloudflareTeamDomainError);
+    expect(() => normalizeCloudflareTeamDomain("")).toThrow(CloudflareTeamDomainError);
+  });
+
+  it("loadConfig rejects invalid CF_ACCESS_TEAM_DOMAIN", () => {
+    expect(() =>
+      loadConfig({
+        CF_ACCESS_TEAM_DOMAIN: "https://evil.example/path",
+        CF_ACCESS_AUD: "aud",
+      }),
+    ).toThrow(/path|CF_ACCESS_TEAM_DOMAIN/i);
+  });
+});
+
+describe("extractCloudflareJwt", () => {
+  it("prefers Cf-Access-Jwt-Assertion header over cookie", () => {
+    expect(
+      extractCloudflareJwt(
+        { "cf-access-jwt-assertion": "header-jwt" },
+        { CF_Authorization: "cookie-jwt" },
+      ),
+    ).toBe("header-jwt");
+  });
+
+  it("falls back to CF_Authorization cookie", () => {
+    expect(extractCloudflareJwt({}, { CF_Authorization: "cookie-jwt" })).toBe("cookie-jwt");
+  });
+
+  it("returns null when neither is present", () => {
+    expect(extractCloudflareJwt({}, {})).toBeNull();
+  });
+});
+
+describe("makeCloudflareAccessVerifier", () => {
+  it("accepts a valid RS256 Access JWT", async () => {
+    const { verify, sign } = await setup();
+    const token = await sign({ sub: "cf-sub", email: "a@acme.com", name: "Alice" });
+    await expect(verify(token)).resolves.toMatchObject({
+      sub: "cf-sub",
+      email: "a@acme.com",
+      name: "Alice",
+    });
+  });
+
+  it("rejects a bad signature", async () => {
+    const { verify } = await setup();
+    const other = await generateKeyPair("RS256");
+    const token = await new SignJWT({ sub: "x", email: "a@acme.com" })
+      .setProtectedHeader({ alg: "RS256", kid: "cf1" })
+      .setIssuer(TEAM)
+      .setAudience(AUD)
+      .setExpirationTime("5m")
+      .sign(other.privateKey);
+    await expect(verify(token)).rejects.toThrow();
+  });
+
+  it("rejects wrong aud", async () => {
+    const { verify, sign } = await setup();
+    const token = await sign({ sub: "x", email: "a@acme.com" }, { aud: "wrong-aud" });
+    await expect(verify(token)).rejects.toThrow();
+  });
+
+  it("rejects wrong iss", async () => {
+    const { verify, sign } = await setup();
+    const token = await sign({ sub: "x", email: "a@acme.com" }, { iss: "https://other.cloudflareaccess.com" });
+    await expect(verify(token)).rejects.toThrow();
+  });
+
+  it("rejects expired JWT", async () => {
+    const { verify, privateKey } = await setup();
+    const token = await new SignJWT({ sub: "x", email: "a@acme.com" })
+      .setProtectedHeader({ alg: "RS256", kid: "cf1" })
+      .setIssuer(TEAM)
+      .setAudience(AUD)
+      .setIssuedAt(Math.floor(Date.now() / 1000) - 7200)
+      .setExpirationTime(Math.floor(Date.now() / 1000) - 3600)
+      .sign(privateKey);
+    await expect(verify(token)).rejects.toThrow();
+  });
+
+  it("rejects missing email", async () => {
+    const { verify, sign } = await setup();
+    const token = await sign({ sub: "x" });
+    await expect(verify(token)).rejects.toThrow(/email/i);
+  });
+
+  it("enforces CF_ACCESS_ALLOWED_DOMAINS", async () => {
+    const { publicKey, privateKey } = await generateKeyPair("RS256");
+    const jwk = await exportJWK(publicKey);
+    jwk.kid = "cf1";
+    jwk.alg = "RS256";
+    const jwks = createLocalJWKSet({ keys: [jwk] });
+    const verify = makeCloudflareAccessVerifier({
+      teamDomain: TEAM,
+      aud: AUD,
+      allowedDomains: ["acme.com"],
+      jwks,
+    });
+    const bad = await new SignJWT({ sub: "x", email: "person@gmail.com" })
+      .setProtectedHeader({ alg: "RS256", kid: "cf1" })
+      .setIssuer(TEAM)
+      .setAudience(AUD)
+      .setExpirationTime("5m")
+      .sign(privateKey);
+    await expect(verify(bad)).rejects.toThrow(/CF_ACCESS_ALLOWED_DOMAINS|domain/i);
+  });
+});
+
+type UserRow = {
+  id: string;
+  entraOid: string | null;
+  googleSub: string | null;
+  cloudflareSub: string | null;
+  email: string;
+  name: string;
+  slug: string;
+  timezone: string;
+};
+
+function makeFakeDb() {
+  const users: UserRow[] = [];
+  let seq = 0;
+  const FIELDS: Record<string, keyof UserRow> = {
+    id: "id",
+    entra_oid: "entraOid",
+    google_sub: "googleSub",
+    cloudflare_sub: "cloudflareSub",
+    email: "email",
+    name: "name",
+    slug: "slug",
+    timezone: "timezone",
+  };
+  function parseEq(where: unknown): { key: keyof UserRow; value: unknown } {
+    let col: string | undefined;
+    let value: unknown;
+    for (const chunk of (where as SQL).queryChunks) {
+      if (chunk instanceof Column) col = chunk.name;
+      else if (chunk instanceof Param) value = chunk.value;
+    }
+    const key = col ? FIELDS[col] : undefined;
+    if (!key) throw new Error(`fake db: unsupported where (column: ${col ?? "?"})`);
+    return { key, value };
+  }
+  const db = {
+    query: {
+      users: {
+        findFirst: async ({ where }: { where: unknown }) => {
+          const { key, value } = parseEq(where);
+          return users.find((u) => u[key] === value);
+        },
+      },
+    },
+    insert(table: unknown) {
+      return {
+        values(vals: Record<string, unknown>) {
+          return {
+            returning: async () => {
+              if (table !== schema.users) return [{}];
+              const row: UserRow = {
+                id: `user-${++seq}`,
+                timezone: "UTC",
+                entraOid: null,
+                googleSub: null,
+                cloudflareSub: null,
+                email: "",
+                name: "",
+                slug: "",
+                ...(vals as Partial<UserRow>),
+              };
+              users.push(row);
+              return [row];
+            },
+          };
+        },
+      };
+    },
+    update(_table: unknown) {
+      return {
+        set(vals: Partial<UserRow>) {
+          return {
+            where: async (where: unknown) => {
+              const { key, value } = parseEq(where);
+              const row = users.find((u) => u[key] === value);
+              if (row) Object.assign(row, vals);
+            },
+          };
+        },
+      };
+    },
+  };
+  return { db: db as unknown as AuthDeps["db"], users };
+}
+
+describe("cloudflare auth routes", () => {
+  it("rejects login when JWT is missing (never trusts email header alone)", async () => {
+    const { jwks } = await setup();
+    const fake = makeFakeDb();
+    const app = Fastify({ logger: false });
+    await app.register(cookie, { secret: "s".repeat(48) });
+    await authRoutes(app, {
+      webBaseUrl: "http://localhost:5173",
+      sessionSecret: "s".repeat(48),
+      tokenEncKey: Buffer.alloc(32, 1).toString("base64"),
+      secureCookies: false,
+      db: fake.db,
+      cloudflare: { teamDomain: TEAM, aud: AUD, allowedDomains: [], jwks, autoExchange: false },
+    });
+    const res = await app.inject({
+      method: "GET",
+      url: "/v1/auth/cloudflare/login",
+      headers: { "cf-access-authenticated-user-email": "spoofed@acme.com" },
+    });
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toMatchObject({ error: "missing_access_jwt" });
+    expect(fake.users).toHaveLength(0);
+    await app.close();
+  });
+
+  it("exchanges a valid Access JWT for a Cadence session", async () => {
+    const { sign, jwks } = await setup();
+    const token = await sign({ sub: "cf-1", email: "host@acme.com", name: "Host" });
+    const fake = makeFakeDb();
+    const app = Fastify({ logger: false });
+    await app.register(cookie, { secret: "s".repeat(48) });
+    await authRoutes(app, {
+      webBaseUrl: "http://localhost:5173",
+      sessionSecret: "s".repeat(48),
+      tokenEncKey: Buffer.alloc(32, 1).toString("base64"),
+      secureCookies: false,
+      db: fake.db,
+      cloudflare: { teamDomain: TEAM, aud: AUD, allowedDomains: ["acme.com"], jwks },
+    });
+    const res = await app.inject({
+      method: "GET",
+      url: "/v1/auth/cloudflare/login",
+      headers: { "cf-access-jwt-assertion": token },
+    });
+    expect(res.statusCode).toBe(302);
+    expect(res.headers.location).toBe("http://localhost:5173/admin");
+    expect(fake.users[0]).toMatchObject({ cloudflareSub: "cf-1", email: "host@acme.com" });
+    expect(res.cookies.some((c) => c.name === "cadence_session")).toBe(true);
+    await app.close();
+  });
+
+  it("logout returns Cloudflare Access logout URL when session was via Access", async () => {
+    const { sign, jwks } = await setup();
+    const token = await sign({ sub: "cf-2", email: "b@acme.com", name: "B" });
+    const fake = makeFakeDb();
+    const app = Fastify({ logger: false });
+    await app.register(cookie, { secret: "s".repeat(48) });
+    await authRoutes(app, {
+      webBaseUrl: "http://localhost:5173",
+      sessionSecret: "s".repeat(48),
+      tokenEncKey: Buffer.alloc(32, 1).toString("base64"),
+      secureCookies: false,
+      db: fake.db,
+      cloudflare: { teamDomain: TEAM, aud: AUD, allowedDomains: [], jwks },
+    });
+    const login = await app.inject({
+      method: "POST",
+      url: "/v1/auth/cloudflare",
+      headers: { "cf-access-jwt-assertion": token },
+    });
+    const session = login.cookies.find((c) => c.name === "cadence_session")!;
+    const logout = await app.inject({
+      method: "POST",
+      url: "/v1/auth/logout",
+      cookies: { cadence_session: session.value },
+    });
+    expect(logout.statusCode).toBe(200);
+    expect(logout.json()).toMatchObject({ logoutUrl: cloudflareLogoutUrl(TEAM) });
+    await app.close();
+  });
+});

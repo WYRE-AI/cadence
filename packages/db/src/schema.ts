@@ -14,12 +14,32 @@ const tstz = (name: string) => timestamp(name, { withTimezone: true }).notNull()
 
 export const users = pgTable("users", {
   id: id(),
-  entraOid: text("entra_oid").notNull().unique(),
+  /** Microsoft Entra object id — nullable so Google/Cloudflare-only users can exist. */
+  entraOid: text("entra_oid").unique(),
+  /** Google Workspace OIDC `sub` — distinct from Google Calendar connect. */
+  googleSub: text("google_sub").unique(),
+  /** Cloudflare Access JWT `sub` (or stable identity claim). */
+  cloudflareSub: text("cloudflare_sub").unique(),
   email: text("email").notNull().unique(),
   name: text("name").notNull(),
   timezone: text("timezone").notNull().default("UTC"),
   slug: text("slug").notNull().unique(),
   createdAt: createdAt(),
+});
+
+/** Single-row branding overrides. Null columns fall through to BRAND_* env defaults. */
+export const brandingSettings = pgTable("branding_settings", {
+  id: integer("id").primaryKey(),
+  brandName: text("brand_name"),
+  tagline: text("tagline"),
+  logoUrl: text("logo_url"),
+  websiteUrl: text("website_url"),
+  supportEmail: text("support_email"),
+  primaryColor: text("primary_color"),
+  accentColor: text("accent_color"),
+  footerText: text("footer_text"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedBy: text("updated_by"),
 });
 
 export const calendarAccounts = pgTable("calendar_accounts", {

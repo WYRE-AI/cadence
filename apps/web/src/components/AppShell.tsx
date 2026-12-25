@@ -1,9 +1,9 @@
 import type { ReactNode } from "react";
 import { NavLink } from "react-router";
-import { CalendarIcon, ClockIcon, ChartIcon, RouteIcon, TrendIcon, LinkIcon, SignOutIcon, type IconProps } from "./icons.js";
+import { CalendarIcon, ClockIcon, ChartIcon, RouteIcon, TrendIcon, LinkIcon, SignOutIcon, PaletteIcon, type IconProps } from "./icons.js";
 import type { AdminApiClient } from "../api/admin.js";
 import { useMe } from "../api/adminQueries.js";
-import { BrandMark, brand } from "../lib/brand.js";
+import { BrandMark, useBrand } from "../lib/brand.js";
 
 interface NavEntry { to: string; label: string; icon: (p: IconProps) => ReactNode; end?: boolean; }
 
@@ -14,13 +14,23 @@ const NAV: NavEntry[] = [
   { to: "/admin/routing-forms", label: "Routing forms", icon: RouteIcon },
   { to: "/admin/analytics", label: "Analytics", icon: TrendIcon },
   { to: "/admin/calendars", label: "Calendars", icon: LinkIcon },
+  { to: "/admin/branding", label: "Branding", icon: PaletteIcon },
 ];
 
 async function signOut(): Promise<void> {
   try {
-    await fetch("/v1/auth/logout", { method: "POST", credentials: "include" });
+    const res = await fetch("/v1/auth/logout", { method: "POST", credentials: "include" });
+    if (res.ok && res.status !== 204) {
+      const body = (await res.json().catch(() => null)) as { logoutUrl?: string } | null;
+      if (body?.logoutUrl) {
+        window.location.href = body.logoutUrl;
+        return;
+      }
+    }
   } finally {
-    window.location.href = "/";
+    if (!window.location.href.includes("cdn-cgi/access/logout")) {
+      window.location.href = "/";
+    }
   }
 }
 
@@ -34,12 +44,13 @@ export interface AppShellProps {
  *  route so the console reads as one product, not a set of loose pages. */
 export function AppShell({ api, children }: AppShellProps) {
   const me = useMe(api);
+  const brand = useBrand();
   return (
     <div className="shell">
       <aside className="shell-sidebar">
         <NavLink to="/admin" end className="shell-brand">
           <BrandMark size={22} />
-          {brand.name}
+          {brand.brandName}
         </NavLink>
         <nav className="shell-nav" aria-label="Primary">
           {NAV.map(({ to, label, icon: Glyph, end }) => (

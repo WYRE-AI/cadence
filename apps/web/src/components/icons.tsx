@@ -105,3 +105,13 @@ export const CopyIcon = svg(
     <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
   </>,
 );
+
+export const PaletteIcon = svg(
+  <>
+    <path d="M12 3a9 9 0 1 0 0 18h1.5a2.5 2.5 0 0 0 0-5H12" />
+    <circle cx="7.5" cy="10.5" r="1" fill="currentColor" stroke="none" />
+    <circle cx="10.5" cy="7.5" r="1" fill="currentColor" stroke="none" />
+    <circle cx="14.5" cy="7.5" r="1" fill="currentColor" stroke="none" />
+    <circle cx="16.5" cy="11" r="1" fill="currentColor" stroke="none" />
+  </>,
+);

@@ -11,6 +11,12 @@ describe("session", () => {
     expect(session.userId).toBe("u-1");
   });
 
+  it("round-trips an authProvider", async () => {
+    const cookie = await signSession({ userId: "u-1", authProvider: "cloudflare" }, secret);
+    const session = await readSession(cookie, secret);
+    expect(session).toEqual({ userId: "u-1", authProvider: "cloudflare" });
+  });
+
   it("rejects a token signed with a different secret", async () => {
     const cookie = await signSession({ userId: "u-1" }, secret);
     await expect(readSession(cookie, "b".repeat(48))).rejects.toThrow();

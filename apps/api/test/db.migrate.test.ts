@@ -13,6 +13,15 @@ describe("migrations", () => {
     const names = rows.map((r) => r.table_name);
     expect(names).toContain("bookings");
     expect(names).toContain("booking_hosts");
+    expect(names).toContain("branding_settings");
+  });
+
+  it("allows users without entra_oid (multi-provider auth)", async () => {
+    const [u] = await db.sql<{ id: string }[]>`
+      INSERT INTO users (google_sub, email, name, slug)
+      VALUES ('g-sub-migrate', 'gw@example.com', 'GW', 'gw-migrate')
+      RETURNING id`;
+    expect(u?.id).toBeTruthy();
   });
 
   it("enforces the no-overlap exclusion constraint", async () => {

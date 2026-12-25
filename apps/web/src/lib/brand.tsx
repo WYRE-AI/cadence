@@ -1,34 +1,100 @@
-import { normalizeHttpUrl } from "@cadence/shared";
-
-/** White-label brand settings for the SPA.
- *  Override via Vite env (`VITE_BRAND_*`). Empty logo URL falls back to an
- *  inline SVG wordmark so installs never depend on a third-party image host.
- *  Logo/website URLs must be http(s); other schemes are ignored (empty). */
-
-export interface BrandConfig {
-  name: string;
-  logoUrl: string;
-  websiteUrl: string;
-  supportEmail: string;
-}
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useState,
+  type ReactNode,
+} from "react";
+import { normalizeHttpUrl, type ResolvedBranding } from "@cadence/shared";
 
 /** Sanitize a Vite brand URL env: http(s) kept, empty kept, unsafe schemes → "". */
 export function sanitizeBrandUrl(value: string | undefined): string {
   return normalizeHttpUrl(value) ?? "";
 }
 
-export const brand: BrandConfig = {
-  name: import.meta.env.VITE_BRAND_NAME || "Cadence",
-  logoUrl: sanitizeBrandUrl(import.meta.env.VITE_BRAND_LOGO_URL),
-  websiteUrl: sanitizeBrandUrl(import.meta.env.VITE_BRAND_WEBSITE_URL),
-  supportEmail: import.meta.env.VITE_BRAND_SUPPORT_EMAIL || "cadence@example.com",
-};
+/** Build-time Vite defaults — used until `/v1/branding` loads (and as fallback). */
+export function viteBrandDefaults(): ResolvedBranding {
+  return {
+    brandName: import.meta.env.VITE_BRAND_NAME || "Cadence",
+    tagline: import.meta.env.VITE_BRAND_TAGLINE || "",
+    logoUrl: sanitizeBrandUrl(import.meta.env.VITE_BRAND_LOGO_URL),
+    websiteUrl: sanitizeBrandUrl(import.meta.env.VITE_BRAND_WEBSITE_URL),
+    supportEmail: import.meta.env.VITE_BRAND_SUPPORT_EMAIL || "cadence@example.com",
+    primaryColor: import.meta.env.VITE_BRAND_PRIMARY_COLOR || "#EDE947",
+    accentColor: import.meta.env.VITE_BRAND_ACCENT_COLOR || "#00C9DB",
+    footerText: import.meta.env.VITE_BRAND_FOOTER_TEXT || "",
+    hasOverrides: false,
+  };
+}
+
+/** @deprecated Prefer useBrand() — kept for modules that read brand synchronously
+ *  before the provider mounts (should be rare). Mirrors Vite defaults. */
+export const brand: ResolvedBranding = viteBrandDefaults();
+
+const BrandContext = createContext<ResolvedBranding>(brand);
+
+function applyCssVars(b: ResolvedBranding): void {
+  const root = document.documentElement;
+  root.style.setProperty("--cadence-yellow", b.primaryColor);
+  root.style.setProperty("--cadence-cyan", b.accentColor);
+  // Derive a soft accent tint for gradients (8% approx via color-mix when supported).
+  root.style.setProperty(
+    "--cadence-cyan-tint",
+    `color-mix(in srgb, ${b.accentColor} 12%, #ffffff)`,
+  );
+}
+
+export function BrandProvider({ children }: { children: ReactNode }) {
+  const [value, setValue] = useState<ResolvedBranding>(viteBrandDefaults());
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/v1/branding")
+      .then(async (r) => {
+        if (!r.ok) return null;
+        return (await r.json()) as ResolvedBranding;
+      })
+      .then((data) => {
+        if (cancelled || !data) return;
+        const next: ResolvedBranding = {
+          brandName: data.brandName || viteBrandDefaults().brandName,
+          tagline: data.tagline ?? "",
+          logoUrl: sanitizeBrandUrl(data.logoUrl),
+          websiteUrl: sanitizeBrandUrl(data.websiteUrl),
+          supportEmail: data.supportEmail || viteBrandDefaults().supportEmail,
+          primaryColor: data.primaryColor || viteBrandDefaults().primaryColor,
+          accentColor: data.accentColor || viteBrandDefaults().accentColor,
+          footerText: data.footerText ?? "",
+          hasOverrides: !!data.hasOverrides,
+        };
+        setValue(next);
+        applyCssVars(next);
+      })
+      .catch(() => {
+        /* keep Vite defaults */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    applyCssVars(value);
+  }, [value]);
+
+  return <BrandContext.Provider value={value}>{children}</BrandContext.Provider>;
+}
+
+export function useBrand(): ResolvedBranding {
+  return useContext(BrandContext);
+}
 
 /** Simple calendar mark used when no logo URL is configured. */
 export function BrandMark({ size = 22, title }: { size?: number; title?: string }) {
-  const label = title ?? brand.name;
-  if (brand.logoUrl) {
-    return <img src={brand.logoUrl} alt={label} width={size} height={size} />;
+  const b = useBrand();
+  const label = title ?? b.brandName;
+  if (b.logoUrl) {
+    return <img src={b.logoUrl} alt={label} width={size} height={size} />;
   }
   return (
     <svg

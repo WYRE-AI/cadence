@@ -1,0 +1,391 @@
+import { describe, it, expect } from "vitest";
+import { SignJWT, exportJWK, generateKeyPair, createLocalJWKSet } from "jose";
+import Fastify from "fastify";
+import cookie from "@fastify/cookie";
+import { Column, Param, type SQL } from "drizzle-orm";
+import * as schema from "@cadence/db";
+import {
+  buildGoogleWorkspaceAuthorizeUrl,
+  makeGoogleWorkspaceIdTokenVerifier,
+  pkceChallengeS256,
+  parseDomainAllowlist,
+} from "../src/auth/google-workspace.js";
+import { authRoutes, type AuthDeps } from "../src/routes/auth.js";
+
+const CLIENT = "google-auth-client";
+
+async function setupVerifier(opts?: { allowedDomains?: string[]; nonce?: string }) {
+  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const jwk = await exportJWK(publicKey);
+  jwk.kid = "gk1";
+  jwk.alg = "RS256";
+  const jwks = createLocalJWKSet({ keys: [jwk] });
+  const nonce = opts?.nonce ?? "nonce-abc";
+  const verify = makeGoogleWorkspaceIdTokenVerifier({
+    clientId: CLIENT,
+    nonce,
+    allowedDomains: opts?.allowedDomains,
+    jwks,
+  });
+  const sign = (claims: Record<string, unknown>, extra?: { iss?: string; aud?: string; exp?: string }) =>
+    new SignJWT(claims)
+      .setProtectedHeader({ alg: "RS256", kid: "gk1" })
+      .setIssuer(extra?.iss ?? "https://accounts.google.com")
+      .setAudience(extra?.aud ?? CLIENT)
+      .setExpirationTime(extra?.exp ?? "5m")
+      .sign(privateKey);
+  return { verify, sign, nonce, jwks };
+}
+
+describe("parseDomainAllowlist", () => {
+  it("splits, trims, and lowercases", () => {
+    expect(parseDomainAllowlist("Acme.COM, subsidiary.com ,")).toEqual(["acme.com", "subsidiary.com"]);
+  });
+});
+
+describe("buildGoogleWorkspaceAuthorizeUrl", () => {
+  it("includes PKCE S256, state, nonce, and optional hd", () => {
+    const verifier = "v".repeat(43);
+    const url = new URL(
+      buildGoogleWorkspaceAuthorizeUrl({
+        clientId: CLIENT,
+        redirectUri: "https://app.example.com/v1/auth/google-workspace/callback",
+        state: "st",
+        nonce: "nn",
+        codeChallenge: pkceChallengeS256(verifier),
+        hd: "acme.com",
+      }),
+    );
+    expect(url.origin + url.pathname).toBe("https://accounts.google.com/o/oauth2/v2/auth");
+    expect(url.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(url.searchParams.get("code_challenge")).toBe(pkceChallengeS256(verifier));
+    expect(url.searchParams.get("state")).toBe("st");
+    expect(url.searchParams.get("nonce")).toBe("nn");
+    expect(url.searchParams.get("hd")).toBe("acme.com");
+    expect(url.searchParams.get("scope")).toContain("openid");
+  });
+});
+
+describe("makeGoogleWorkspaceIdTokenVerifier", () => {
+  it("accepts a verified Workspace token", async () => {
+    const { verify, sign } = await setupVerifier({ allowedDomains: ["acme.com"] });
+    const token = await sign({
+      sub: "g-sub-1",
+      email: "a@acme.com",
+      email_verified: true,
+      name: "Alice",
+      hd: "acme.com",
+      nonce: "nonce-abc",
+    });
+    await expect(verify(token)).resolves.toMatchObject({
+      sub: "g-sub-1",
+      email: "a@acme.com",
+      name: "Alice",
+      hd: "acme.com",
+    });
+  });
+
+  it("rejects email_verified=false", async () => {
+    const { verify, sign } = await setupVerifier();
+    const token = await sign({
+      sub: "g1",
+      email: "a@acme.com",
+      email_verified: false,
+      nonce: "nonce-abc",
+    });
+    await expect(verify(token)).rejects.toThrow(/email_verified/i);
+  });
+
+  it("rejects missing email_verified", async () => {
+    const { verify, sign } = await setupVerifier();
+    const token = await sign({
+      sub: "g1",
+      email: "a@acme.com",
+      nonce: "nonce-abc",
+    });
+    await expect(verify(token)).rejects.toThrow(/email_verified/i);
+  });
+
+  it("rejects wrong nonce", async () => {
+    const { verify, sign } = await setupVerifier({ nonce: "expected" });
+    const token = await sign({
+      sub: "g1",
+      email: "a@acme.com",
+      email_verified: true,
+      nonce: "wrong",
+    });
+    await expect(verify(token)).rejects.toThrow(/nonce/i);
+  });
+
+  it("rejects @gmail.com when GOOGLE_AUTH_ALLOWED_DOMAINS is set", async () => {
+    const { verify, sign } = await setupVerifier({ allowedDomains: ["acme.com"] });
+    const token = await sign({
+      sub: "g1",
+      email: "person@gmail.com",
+      email_verified: true,
+      hd: "gmail.com",
+      nonce: "nonce-abc",
+    });
+    await expect(verify(token)).rejects.toThrow(/GOOGLE_AUTH_ALLOWED_DOMAINS|hd/i);
+  });
+
+  it("rejects when hd matches but email domain does not", async () => {
+    const { verify, sign } = await setupVerifier({ allowedDomains: ["acme.com"] });
+    const token = await sign({
+      sub: "g1",
+      email: "person@evil.com",
+      email_verified: true,
+      hd: "acme.com",
+      nonce: "nonce-abc",
+    });
+    await expect(verify(token)).rejects.toThrow(/email domain/i);
+  });
+
+  it("rejects when email domain matches but hd is missing", async () => {
+    const { verify, sign } = await setupVerifier({ allowedDomains: ["acme.com"] });
+    const token = await sign({
+      sub: "g1",
+      email: "person@acme.com",
+      email_verified: true,
+      nonce: "nonce-abc",
+    });
+    await expect(verify(token)).rejects.toThrow(/hd/i);
+  });
+
+  it("rejects wrong audience", async () => {
+    const { verify, sign } = await setupVerifier();
+    const token = await sign(
+      { sub: "g1", email: "a@acme.com", email_verified: true, nonce: "nonce-abc" },
+      { aud: "other-client" },
+    );
+    await expect(verify(token)).rejects.toThrow();
+  });
+
+  it("rejects wrong issuer", async () => {
+    const { verify, sign } = await setupVerifier();
+    const token = await sign(
+      { sub: "g1", email: "a@acme.com", email_verified: true, nonce: "nonce-abc" },
+      { iss: "https://evil.example.com" },
+    );
+    await expect(verify(token)).rejects.toThrow(/issuer/i);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Route: state/nonce/PKCE cookies + provisioning
+// ---------------------------------------------------------------------------
+
+type UserRow = {
+  id: string;
+  entraOid: string | null;
+  googleSub: string | null;
+  cloudflareSub: string | null;
+  email: string;
+  name: string;
+  slug: string;
+  timezone: string;
+};
+
+function makeFakeDb() {
+  const users: UserRow[] = [];
+  let seq = 0;
+  const FIELDS: Record<string, keyof UserRow> = {
+    id: "id",
+    entra_oid: "entraOid",
+    google_sub: "googleSub",
+    cloudflare_sub: "cloudflareSub",
+    email: "email",
+    name: "name",
+    slug: "slug",
+    timezone: "timezone",
+  };
+  function parseEq(where: unknown): { key: keyof UserRow; value: unknown } {
+    let col: string | undefined;
+    let value: unknown;
+    for (const chunk of (where as SQL).queryChunks) {
+      if (chunk instanceof Column) col = chunk.name;
+      else if (chunk instanceof Param) value = chunk.value;
+    }
+    const key = col ? FIELDS[col] : undefined;
+    if (!key) throw new Error(`fake db: unsupported where (column: ${col ?? "?"})`);
+    return { key, value };
+  }
+  const db = {
+    query: {
+      users: {
+        findFirst: async ({ where }: { where: unknown }) => {
+          const { key, value } = parseEq(where);
+          return users.find((u) => u[key] === value);
+        },
+      },
+    },
+    insert(table: unknown) {
+      return {
+        values(vals: Record<string, unknown>) {
+          return {
+            returning: async () => {
+              if (table !== schema.users) return [{}];
+              const row: UserRow = {
+                id: `user-${++seq}`,
+                timezone: "UTC",
+                entraOid: null,
+                googleSub: null,
+                cloudflareSub: null,
+                email: "",
+                name: "",
+                slug: "",
+                ...(vals as Partial<UserRow>),
+              };
+              users.push(row);
+              return [row];
+            },
+          };
+        },
+      };
+    },
+    update(_table: unknown) {
+      return {
+        set(vals: Partial<UserRow>) {
+          return {
+            where: async (where: unknown) => {
+              const { key, value } = parseEq(where);
+              const row = users.find((u) => u[key] === value);
+              if (row) Object.assign(row, vals);
+            },
+          };
+        },
+      };
+    },
+  };
+  return { db: db as unknown as AuthDeps["db"], users };
+}
+
+describe("google workspace auth routes", () => {
+  it("login sets state/nonce/verifier cookies and redirects with PKCE", async () => {
+    const fake = makeFakeDb();
+    const app = Fastify({ logger: false });
+    await app.register(cookie, { secret: "s".repeat(48) });
+    await authRoutes(app, {
+      webBaseUrl: "http://localhost:5173",
+      sessionSecret: "s".repeat(48),
+      tokenEncKey: Buffer.alloc(32, 1).toString("base64"),
+      secureCookies: false,
+      db: fake.db,
+      googleWorkspace: {
+        clientId: CLIENT,
+        clientSecret: "secret",
+        redirectUri: "http://localhost:3000/v1/auth/google-workspace/callback",
+        allowedDomains: ["acme.com"],
+      },
+    });
+    const res = await app.inject({ method: "GET", url: "/v1/auth/google-workspace/login" });
+    expect(res.statusCode).toBe(302);
+    const loc = new URL(res.headers.location!);
+    expect(loc.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(loc.searchParams.get("hd")).toBe("acme.com");
+    expect(res.cookies.some((c) => c.name === "cadence_gw_oauth_state")).toBe(true);
+    expect(res.cookies.some((c) => c.name === "cadence_gw_oauth_nonce")).toBe(true);
+    expect(res.cookies.some((c) => c.name === "cadence_gw_oauth_verifier")).toBe(true);
+    await app.close();
+  });
+
+  it("callback rejects mismatched state", async () => {
+    const fake = makeFakeDb();
+    const app = Fastify({ logger: false });
+    await app.register(cookie, { secret: "s".repeat(48) });
+    await authRoutes(app, {
+      webBaseUrl: "http://localhost:5173",
+      sessionSecret: "s".repeat(48),
+      tokenEncKey: Buffer.alloc(32, 1).toString("base64"),
+      secureCookies: false,
+      db: fake.db,
+      googleWorkspace: {
+        clientId: CLIENT,
+        clientSecret: "secret",
+        redirectUri: "http://localhost:3000/v1/auth/google-workspace/callback",
+        allowedDomains: [],
+        exchange: async () => ({ idToken: "x", accessToken: "a", expiresIn: 3600 }),
+      },
+    });
+    const res = await app.inject({
+      method: "GET",
+      url: "/v1/auth/google-workspace/callback?code=c&state=wrong",
+      cookies: {
+        cadence_gw_oauth_state: "expected",
+        cadence_gw_oauth_nonce: "n",
+        cadence_gw_oauth_verifier: "v",
+      },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ error: "invalid_state" });
+    await app.close();
+  });
+
+  it("callback provisions a user and sets session when claims verify", async () => {
+    const { sign, jwks } = await setupVerifier({ allowedDomains: ["acme.com"] });
+    const idToken = await sign({
+      sub: "gw-1",
+      email: "dana@acme.com",
+      email_verified: true,
+      name: "Dana",
+      hd: "acme.com",
+      nonce: "nonce-abc",
+    });
+    const fake = makeFakeDb();
+    const app = Fastify({ logger: false });
+    await app.register(cookie, { secret: "s".repeat(48) });
+    await authRoutes(app, {
+      webBaseUrl: "http://localhost:5173",
+      sessionSecret: "s".repeat(48),
+      tokenEncKey: Buffer.alloc(32, 1).toString("base64"),
+      secureCookies: false,
+      db: fake.db,
+      googleWorkspace: {
+        clientId: CLIENT,
+        clientSecret: "secret",
+        redirectUri: "http://localhost:3000/v1/auth/google-workspace/callback",
+        allowedDomains: ["acme.com"],
+        jwks,
+        exchange: async () => ({ idToken, accessToken: "at", expiresIn: 3600 }),
+      },
+    });
+    const res = await app.inject({
+      method: "GET",
+      url: "/v1/auth/google-workspace/callback?code=c&state=st",
+      cookies: {
+        cadence_gw_oauth_state: "st",
+        cadence_gw_oauth_nonce: "nonce-abc",
+        cadence_gw_oauth_verifier: "verifier",
+      },
+    });
+    expect(res.statusCode).toBe(302);
+    expect(res.headers.location).toBe("http://localhost:5173/admin");
+    expect(fake.users).toHaveLength(1);
+    expect(fake.users[0]).toMatchObject({ googleSub: "gw-1", email: "dana@acme.com", slug: "dana" });
+    expect(res.cookies.some((c) => c.name === "cadence_session")).toBe(true);
+    await app.close();
+  });
+
+  it("GET /v1/auth/providers lists google when configured", async () => {
+    const fake = makeFakeDb();
+    const app = Fastify({ logger: false });
+    await app.register(cookie, { secret: "s".repeat(48) });
+    await authRoutes(app, {
+      webBaseUrl: "http://localhost:5173",
+      sessionSecret: "s".repeat(48),
+      tokenEncKey: Buffer.alloc(32, 1).toString("base64"),
+      secureCookies: false,
+      db: fake.db,
+      googleWorkspace: {
+        clientId: CLIENT,
+        clientSecret: "secret",
+        redirectUri: "http://localhost:3000/v1/auth/google-workspace/callback",
+        allowedDomains: [],
+      },
+    });
+    const res = await app.inject({ method: "GET", url: "/v1/auth/providers" });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ providers: ["google"], defaultProvider: "google" });
+    await app.close();
+  });
+});

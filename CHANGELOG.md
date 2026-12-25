@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Multi-provider staff authentication.** Any combination of Microsoft Entra ID,
+  Google Workspace OIDC, and Cloudflare Access can be enabled via env vars.
+  `GET /v1/auth/providers` advertises configured providers to the SPA login screen.
+  Google Workspace login uses Authorization Code + PKCE (`S256`), signed state/nonce
+  cookies, JWKS-verified ID tokens, and fail-closed `email_verified` checks; optional
+  `GOOGLE_AUTH_ALLOWED_DOMAINS` requires matching `hd` and email domain. Cloudflare
+  Access verifies `Cf-Access-Jwt-Assertion` (or `CF_Authorization`) against the team
+  JWKS and never trusts the plain email header. Entra ID behavior is unchanged.
+  Google Calendar connect (`GOOGLE_CLIENT_*`) remains separate from Workspace login
+  (`GOOGLE_AUTH_*`).
+- **Configurable branding (DB + Admin UI).** Migration `0016` adds a single-row
+  `branding_settings` table. Resolved branding merges non-null DB overrides over
+  `BRAND_*` env defaults (with strict http(s) URL and `#RRGGBB` color validation).
+  `GET /v1/branding` (public), `PUT`/`DELETE /v1/admin/branding` (authenticated).
+  SPA fetches branding on boot, applies `--cadence-*` CSS variables, and exposes an
+  Admin → Branding panel with live preview. Transactional emails use the resolved
+  brand (HTML-escaped).
+
 ### Changed
 
 - **Open-source / white-label cleanup.** Externalized brand name, logo, and support
@@ -14,8 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   legacy brand CSS tokens to `--cadence-*`. Removed the org-specific event-type seed
   migration (`0016`). Dropped internal `docs/superpowers/` planning artifacts.
   Added Apache-2.0 `LICENSE`, self-host `docker-compose.yml`, root `.env.example`,
-  and a public self-hoster README (Entra auth caveat documented). Compose binds
-  Postgres/Redis to loopback only; brand logo/website URLs accept http(s) only.
+  and a public self-hoster README. Compose binds Postgres/Redis to loopback only;
+  brand logo/website URLs accept http(s) only. Staff auth is no longer Entra-only.
+
 
 ### Added
 
