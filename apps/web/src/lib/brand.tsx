@@ -99,11 +99,21 @@ export function useBrand(): ResolvedBranding {
 }
 
 /** Simple calendar mark used when no logo URL is configured. */
-export function BrandMark({ size = 22, title }: { size?: number; title?: string }) {
+export function BrandMark({
+  size = 22,
+  title,
+  logoUrl,
+}: {
+  size?: number;
+  title?: string;
+  /** When set (including ""), use this URL instead of BrandContext — for live preview. */
+  logoUrl?: string;
+}) {
   const b = useBrand();
   const label = title ?? b.brandName;
-  if (b.logoUrl) {
-    return <img src={b.logoUrl} alt={label} width={size} height={size} />;
+  const src = logoUrl !== undefined ? logoUrl : b.logoUrl;
+  if (src) {
+    return <img src={src} alt={label} width={size} height={size} />;
   }
   return (
     <svg

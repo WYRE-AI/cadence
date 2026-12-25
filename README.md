@@ -16,6 +16,8 @@ Staff admin login supports any combination of:
 
 `GET /v1/auth/providers` returns which providers are enabled so the login screen only shows configured options. There is no local username/password. Invitees booking via a public link never need an account.
 
+Account matching is by provider subject first. A new subject is linked onto an existing host only when the IdP is authoritative for the current mailbox: Google Workspace (`email_verified` + matching `hd`), Cloudflare Access (verified Access JWT email), or Entra when the ID token includes an `email` claim. Entra `preferred_username` alone does not link accounts. Keep `ENTRA_*` set if Microsoft 365 calendar connections must keep refreshing after staff sign-in moves to another provider.
+
 ### Entra ID setup
 
 1. Create an app registration in your Entra tenant (web platform, redirect to `{PUBLIC_BASE_URL}/v1/auth/callback`).

@@ -73,6 +73,8 @@ export interface NotifyDeps {
    *  but still schedule/cancel reminders. Used by rescheduleBooking, which sends a
    *  single "rescheduled" email instead of a separate cancel + confirm pair. */
   suppressBookingEmails?: boolean;
+  /** Reload DB branding into the email renderer before sending (multi-replica). */
+  refreshBrand?: () => Promise<void>;
 }
 
 const EXCLUSIVE = new Set(["ONE_ON_ONE", "ROUND_ROBIN", "COLLECTIVE"]);
@@ -338,6 +340,7 @@ export async function createBooking(
 
     // Send notifications (best-effort — do not throw on failure)
     try {
+      if (notify.refreshBrand) await notify.refreshBrand();
       const hostUsers = await Promise.all(match.hostIds.map((id) => loadUser(db, id)));
       const primaryHost = hostUsers[0] ?? { name: "Host", email: "" };
       const location = locationValue(et.location);
@@ -436,6 +439,7 @@ export async function cancelBooking(
       location: locationValue(et?.location),
     };
 
+    if (notify.refreshBrand) await notify.refreshBrand();
     const cancelEmails = notify.suppressBookingEmails
       ? []
       : [
@@ -511,6 +515,7 @@ export async function rescheduleBooking(
       location: locationValue(et?.location),
       answers: carryAnswers,
     };
+    if (notify.refreshBrand) await notify.refreshBrand();
     await Promise.all([
       notify.email.send(toMessage(inviteeReschedule(ri), booking.inviteeEmail)),
       host.email ? notify.email.send(toMessage(hostNewBooking(ri), host.email)) : Promise.resolve(),

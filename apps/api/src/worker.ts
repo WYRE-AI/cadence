@@ -41,7 +41,9 @@ export async function handleReminderJob(
   email: EmailSender,
   data: ReminderData,
   publicBaseUrl: string,
+  refreshBrand?: () => Promise<void>,
 ): Promise<void> {
+  if (refreshBrand) await refreshBrand();
   const booking = await db.query.bookings.findFirst({
     where: eq(schema.bookings.id, data.bookingId),
   });
@@ -103,7 +105,9 @@ export async function handleWorkflowJob(
   email: EmailSender,
   data: WorkflowJobData,
   publicBaseUrl: string,
+  refreshBrand?: () => Promise<void>,
 ): Promise<void> {
+  if (refreshBrand) await refreshBrand();
   const booking = await db.query.bookings.findFirst({
     where: eq(schema.bookings.id, data.bookingId),
   });
@@ -164,14 +168,15 @@ export function startReminderWorker(
   db: Db,
   email: EmailSender,
   publicBaseUrl: string,
+  refreshBrand?: () => Promise<void>,
 ): Worker<ReminderJobData> {
   return new Worker<ReminderJobData>(
     REMINDERS_QUEUE,
     async (job) => {
       if ("kind" in job.data) {
-        await handleWorkflowJob(db, email, job.data, publicBaseUrl);
+        await handleWorkflowJob(db, email, job.data, publicBaseUrl, refreshBrand);
       } else {
-        await handleReminderJob(db, email, job.data, publicBaseUrl);
+        await handleReminderJob(db, email, job.data, publicBaseUrl, refreshBrand);
       }
     },
     // BullMQ/ioredis minor-version type mismatch — same pattern as reminders.ts

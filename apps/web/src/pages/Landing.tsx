@@ -37,7 +37,7 @@ export function Landing() {
           window.location.replace("/admin");
           return;
         }
-        if (providerBody?.providers?.length) {
+        if (Array.isArray(providerBody?.providers)) {
           setProviders(providerBody.providers);
           // Cloudflare Access: seamless exchange when already behind Access.
           if (providerBody.providers.includes("cloudflare") && providerBody.providers.length === 1) {

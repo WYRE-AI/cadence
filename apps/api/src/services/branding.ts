@@ -5,6 +5,7 @@ import {
   type BrandingOverridesInput,
   type ResolvedBranding,
 } from "@cadence/shared";
+import { configureEmailBrand } from "@cadence/emails";
 import type { Db } from "../db.js";
 
 export interface BrandingEnvDefaults {
@@ -80,7 +81,8 @@ function merge(defaults: BrandingEnvDefaults, row: BrandingRow | null | undefine
 
 /** In-memory branding cache with invalidation on write/reset. */
 export class BrandingService {
-  private cache: { value: ResolvedBranding; at: number } | null = null;
+  private cache: { value: ResolvedBranding; at: number; gen: number } | null = null;
+  private generation = 0;
   private readonly ttlMs: number;
 
   constructor(
@@ -93,17 +95,41 @@ export class BrandingService {
 
   invalidate(): void {
     this.cache = null;
+    this.generation += 1;
   }
 
   async getResolved(): Promise<ResolvedBranding> {
-    const now = Date.now();
-    if (this.cache && now - this.cache.at < this.ttlMs) return this.cache.value;
-    const row = await this.db.query.brandingSettings.findFirst({
-      where: eq(schema.brandingSettings.id, 1),
+    for (;;) {
+      const gen = this.generation;
+      const now = Date.now();
+      if (this.cache && this.cache.gen === gen && now - this.cache.at < this.ttlMs) {
+        return this.cache.value;
+      }
+      const row = await this.db.query.brandingSettings.findFirst({
+        where: eq(schema.brandingSettings.id, 1),
+      });
+      if (this.generation !== gen) continue;
+      const value = merge(this.defaults, row);
+      this.cache = { value, at: now, gen };
+      return value;
+    }
+  }
+
+  /** Load DB branding and apply it to the process-local email renderer. */
+  async syncEmailBrand(): Promise<ResolvedBranding> {
+    // Bypass TTL so other replicas (and this process after another replica's
+    // save) pick up persisted branding before sending mail.
+    this.invalidate();
+    const resolved = await this.getResolved();
+    configureEmailBrand({
+      name: resolved.brandName,
+      logoUrl: resolved.logoUrl,
+      websiteUrl: resolved.websiteUrl,
+      footerLabel: resolved.footerText || resolved.brandName,
+      primaryColor: resolved.primaryColor,
+      accentColor: resolved.accentColor,
     });
-    const value = merge(this.defaults, row);
-    this.cache = { value, at: now };
-    return value;
+    return resolved;
   }
 
   async updateOverrides(

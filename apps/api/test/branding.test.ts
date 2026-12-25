@@ -109,6 +109,15 @@ describe("BrandingService", () => {
     expect(after.hasOverrides).toBe(true);
   });
 
+  it("syncEmailBrand reloads branding written by another process", async () => {
+    const svc = new BrandingService(db, defaults(), { ttlMs: 60_000 });
+    await svc.syncEmailBrand();
+    expect(getEmailBrand().name).toBe("EnvCadence");
+    await tdb.sql`UPDATE branding_settings SET brand_name = 'ReplicaBrand' WHERE id = 1`;
+    await svc.syncEmailBrand();
+    expect(getEmailBrand().name).toBe("ReplicaBrand");
+  });
+
   it("reset clears overrides back to env defaults", async () => {
     const svc = new BrandingService(db, defaults(), { ttlMs: 0 });
     await svc.updateOverrides(

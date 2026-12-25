@@ -36,6 +36,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Hex colors are validated before CSS/email interpolation; Google ID tokens pin
   RS256; OAuth state/nonce use timing-safe compares; mutating `/v1/admin/*` routes
   reject cross-origin `Origin`/`Referer`.
+- Account linking requires an authoritative verified email (Google Workspace
+  `hd`, Cloudflare Access JWT, or Entra `email` claim). Email lookup is
+  case-insensitive; provider-link writes are conditional on the stored subject.
+  Email branding is re-read from the database before send so other replicas
+  pick up admin changes. Email CTA/accent text falls back when contrast is low.
 
 ### Changed
 

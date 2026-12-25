@@ -2,8 +2,8 @@ import { describe, it, expect } from "vitest";
 import { SignJWT, exportJWK, generateKeyPair, createLocalJWKSet, type JWTVerifyGetKey } from "jose";
 import Fastify from "fastify";
 import cookie from "@fastify/cookie";
-import { Column, Param, type SQL } from "drizzle-orm";
 import * as schema from "@cadence/db";
+import { findFakeUserForUpdate, findFakeUsers } from "./helpers/fake-user-where.js";
 import {
   normalizeCloudflareTeamDomain,
   CloudflareTeamDomainError,
@@ -189,24 +189,11 @@ function makeFakeDb() {
     slug: "slug",
     timezone: "timezone",
   };
-  function parseEq(where: unknown): { key: keyof UserRow; value: unknown } {
-    let col: string | undefined;
-    let value: unknown;
-    for (const chunk of (where as SQL).queryChunks) {
-      if (chunk instanceof Column) col = chunk.name;
-      else if (chunk instanceof Param) value = chunk.value;
-    }
-    const key = col ? FIELDS[col] : undefined;
-    if (!key) throw new Error(`fake db: unsupported where (column: ${col ?? "?"})`);
-    return { key, value };
-  }
   const db = {
     query: {
       users: {
-        findFirst: async ({ where }: { where: unknown }) => {
-          const { key, value } = parseEq(where);
-          return users.find((u) => u[key] === value);
-        },
+        findFirst: async ({ where }: { where: unknown }) => findFakeUsers(users, FIELDS, where)[0],
+        findMany: async ({ where }: { where: unknown }) => findFakeUsers(users, FIELDS, where),
       },
     },
     insert(table: unknown) {
@@ -237,10 +224,17 @@ function makeFakeDb() {
       return {
         set(vals: Partial<UserRow>) {
           return {
-            where: async (where: unknown) => {
-              const { key, value } = parseEq(where);
-              const row = users.find((u) => u[key] === value);
-              if (row) Object.assign(row, vals);
+            where: (where: unknown) => {
+              const run = async () => {
+                const row = findFakeUserForUpdate(users, FIELDS, where);
+                if (row) Object.assign(row, vals);
+                return row ? [{ id: row.id }] : [];
+              };
+              return {
+                returning: run,
+                then: (ok?: (v: unknown) => unknown, err?: (e: unknown) => unknown) =>
+                  run().then(ok, err),
+              };
             },
           };
         },

@@ -47,6 +47,8 @@ Scope GUIDs: `Calendars.ReadWrite=1ec239c2-d7c9-4623-a91a-a9775856bb36`, `offlin
 > is **required** (the API refuses to boot without a non-empty allowlist; consumer
 > accounts without a matching `hd` are rejected). Entra remains single-tenant
 > (`AzureADMyOrg`). There is no local username/password login.
+> Keep `ENTRA_*` configured if existing Microsoft 365 calendar connections must
+> continue to refresh, even when staff sign in with Google or Cloudflare Access.
 
 ## 2. Generate secrets
 ```bash

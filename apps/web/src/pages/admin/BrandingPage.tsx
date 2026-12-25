@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { ResolvedBranding } from "@cadence/shared";
 import type { AdminApiClient } from "../../api/admin.js";
 import { PageHeader } from "../../components/AppShell.js";
@@ -41,14 +41,22 @@ export function BrandingPage({ api, onSaved }: BrandingPageProps) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [ok, setOk] = useState<string | null>(null);
+  const [ready, setReady] = useState(false);
+  const dirty = useRef(false);
 
   useEffect(() => {
+    let cancelled = false;
     void api.getBranding().then((b) => {
-      setForm(toForm(b));
+      if (cancelled) return;
+      if (!dirty.current) setForm(toForm(b));
       setHasOverrides(b.hasOverrides);
+      setReady(true);
     }).catch(() => {
-      /* keep context defaults */
+      if (!cancelled) setReady(true);
     });
+    return () => {
+      cancelled = true;
+    };
   }, [api]);
 
   const preview: ResolvedBranding = {
@@ -61,6 +69,7 @@ export function BrandingPage({ api, onSaved }: BrandingPageProps) {
   };
 
   function setField<K extends keyof FormState>(key: K, value: FormState[K]) {
+    dirty.current = true;
     setForm((f) => ({ ...f, [key]: value }));
     setOk(null);
     setError(null);
@@ -121,47 +130,47 @@ export function BrandingPage({ api, onSaved }: BrandingPageProps) {
       />
 
       <div style={{ display: "grid", gap: "var(--s-6)", gridTemplateColumns: "minmax(0, 1fr) minmax(240px, 320px)" }}>
-        <form className="card card-pad" onSubmit={onSubmit} style={{ display: "grid", gap: "var(--s-4)" }}>
+        <form className="card card-pad" onSubmit={onSubmit} style={{ display: "grid", gap: "var(--s-4)" }} aria-busy={!ready}>
           <div className="field">
             <label htmlFor="brand-name">Brand name</label>
-            <input id="brand-name" value={form.brandName} onChange={(e) => setField("brandName", e.target.value)} maxLength={80} />
+            <input id="brand-name" value={form.brandName} onChange={(e) => setField("brandName", e.target.value)} maxLength={80} disabled={!ready} />
           </div>
           <div className="field">
             <label htmlFor="brand-tagline">Tagline</label>
-            <input id="brand-tagline" value={form.tagline} onChange={(e) => setField("tagline", e.target.value)} maxLength={160} />
+            <input id="brand-tagline" value={form.tagline} onChange={(e) => setField("tagline", e.target.value)} maxLength={160} disabled={!ready} />
           </div>
           <div className="field">
             <label htmlFor="brand-logo">Logo URL</label>
-            <input id="brand-logo" value={form.logoUrl} onChange={(e) => setField("logoUrl", e.target.value)} placeholder="https://…" />
+            <input id="brand-logo" value={form.logoUrl} onChange={(e) => setField("logoUrl", e.target.value)} placeholder="https://…" disabled={!ready} />
           </div>
           <div className="field">
             <label htmlFor="brand-website">Website URL</label>
-            <input id="brand-website" value={form.websiteUrl} onChange={(e) => setField("websiteUrl", e.target.value)} placeholder="https://…" />
+            <input id="brand-website" value={form.websiteUrl} onChange={(e) => setField("websiteUrl", e.target.value)} placeholder="https://…" disabled={!ready} />
           </div>
           <div className="field">
             <label htmlFor="brand-support">Support email</label>
-            <input id="brand-support" value={form.supportEmail} onChange={(e) => setField("supportEmail", e.target.value)} type="email" />
+            <input id="brand-support" value={form.supportEmail} onChange={(e) => setField("supportEmail", e.target.value)} type="email" disabled={!ready} />
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "var(--s-3)" }}>
             <div className="field">
               <label htmlFor="brand-primary">Primary color</label>
-              <input id="brand-primary" value={form.primaryColor} onChange={(e) => setField("primaryColor", e.target.value)} placeholder="#EDE947" />
+              <input id="brand-primary" value={form.primaryColor} onChange={(e) => setField("primaryColor", e.target.value)} placeholder="#EDE947" disabled={!ready} />
             </div>
             <div className="field">
               <label htmlFor="brand-accent">Accent color</label>
-              <input id="brand-accent" value={form.accentColor} onChange={(e) => setField("accentColor", e.target.value)} placeholder="#00C9DB" />
+              <input id="brand-accent" value={form.accentColor} onChange={(e) => setField("accentColor", e.target.value)} placeholder="#00C9DB" disabled={!ready} />
             </div>
           </div>
           <div className="field">
             <label htmlFor="brand-footer">Footer text</label>
-            <input id="brand-footer" value={form.footerText} onChange={(e) => setField("footerText", e.target.value)} maxLength={240} />
+            <input id="brand-footer" value={form.footerText} onChange={(e) => setField("footerText", e.target.value)} maxLength={240} disabled={!ready} />
           </div>
 
           {error && <p className="error" role="alert">{error}</p>}
           {ok && <p className="muted" role="status">{ok}</p>}
 
           <div style={{ display: "flex", gap: "var(--s-3)", flexWrap: "wrap" }}>
-            <button type="submit" className="btn-primary" disabled={saving}>
+            <button type="submit" className="btn-primary" disabled={saving || !ready}>
               {saving ? "Saving…" : "Save branding"}
             </button>
             <button type="button" className="btn-secondary" disabled={saving || !hasOverrides} onClick={onReset}>
@@ -189,7 +198,7 @@ export function BrandingPage({ api, onSaved }: BrandingPageProps) {
               <img src={sanitizeBrandUrl(preview.logoUrl)} alt="" width={48} height={48} style={{ objectFit: "contain" }} />
             ) : (
               <span style={{ display: "inline-flex" }}>
-                <BrandMark size={48} title={preview.brandName} />
+                <BrandMark size={48} title={preview.brandName} logoUrl="" />
               </span>
             )}
             <div style={{ fontFamily: "var(--font-heading)", fontSize: 22, marginTop: "var(--s-3)", color: "var(--fg)" }}>

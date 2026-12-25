@@ -5,23 +5,11 @@ import { brandingOverridesInput } from "@cadence/shared";
 import { readSession } from "../auth/session.js";
 import { SESSION_COOKIE } from "./auth.js";
 import type { BrandingService } from "../services/branding.js";
-import { configureEmailBrand } from "@cadence/emails";
 
 export interface BrandingDeps {
   db: import("../db.js").Db;
   sessionSecret: string;
   branding: BrandingService;
-}
-
-function applyEmailBrand(resolved: Awaited<ReturnType<BrandingService["getResolved"]>>): void {
-  configureEmailBrand({
-    name: resolved.brandName,
-    logoUrl: resolved.logoUrl,
-    websiteUrl: resolved.websiteUrl,
-    footerLabel: resolved.footerText || resolved.brandName,
-    primaryColor: resolved.primaryColor,
-    accentColor: resolved.accentColor,
-  });
 }
 
 export async function brandingRoutes(app: FastifyInstance, deps: BrandingDeps): Promise<void> {
@@ -60,7 +48,7 @@ export async function brandingRoutes(app: FastifyInstance, deps: BrandingDeps): 
       return reply.code(400).send({ error: "validation_failed", details: parsed.error.flatten() });
     }
     const branding = await deps.branding.updateOverrides(parsed.data, userId);
-    applyEmailBrand(branding);
+    await deps.branding.syncEmailBrand();
     return reply.send(branding);
   });
 
@@ -69,7 +57,7 @@ export async function brandingRoutes(app: FastifyInstance, deps: BrandingDeps): 
     const userId = await requireUser(req, reply);
     if (!userId) return;
     const branding = await deps.branding.resetOverrides(userId);
-    applyEmailBrand(branding);
+    await deps.branding.syncEmailBrand();
     return reply.send(branding);
   });
 }

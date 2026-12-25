@@ -1,5 +1,4 @@
 import { Redis } from "ioredis";
-import { configureEmailBrand } from "@cadence/emails";
 import { buildApp } from "./app.js";
 import {
   loadConfig,
@@ -34,15 +33,7 @@ const { db } = makeDb(config.DATABASE_URL);
 
 const brandingDefaults = brandingDefaultsFromEnv(config);
 const branding = new BrandingService(db, brandingDefaults);
-const resolvedBrand = await branding.getResolved();
-configureEmailBrand({
-  name: resolvedBrand.brandName,
-  logoUrl: resolvedBrand.logoUrl,
-  websiteUrl: resolvedBrand.websiteUrl,
-  footerLabel: resolvedBrand.footerText || resolvedBrand.brandName,
-  primaryColor: resolvedBrand.primaryColor,
-  accentColor: resolvedBrand.accentColor,
-});
+await branding.syncEmailBrand();
 
 const holder = new RedisSlotHolder(new Redis(config.REDIS_URL));
 const bullConnection = new Redis(config.REDIS_URL, { maxRetriesPerRequest: null });
@@ -86,6 +77,9 @@ const notify: NotifyDeps = {
   email: emailSender,
   reminders: reminderScheduler,
   publicBaseUrl: config.PUBLIC_BASE_URL,
+  refreshBrand: async () => {
+    await branding.syncEmailBrand();
+  },
 };
 
 const authDeps: AuthDeps = {
@@ -212,7 +206,9 @@ await app.listen({ port: config.PORT, host: "0.0.0.0" });
 // eslint-disable-next-line no-console
 console.log(`cadence api listening on :${config.PORT}`);
 if (config.REDIS_URL) {
-  startReminderWorker(bullConnection, db, emailSender, config.PUBLIC_BASE_URL);
+  startReminderWorker(bullConnection, db, emailSender, config.PUBLIC_BASE_URL, async () => {
+    await branding.syncEmailBrand();
+  });
   // eslint-disable-next-line no-console
   console.log("reminder worker started");
 }

@@ -2,8 +2,8 @@ import { describe, it, expect } from "vitest";
 import { SignJWT, exportJWK, generateKeyPair, createLocalJWKSet } from "jose";
 import Fastify from "fastify";
 import cookie from "@fastify/cookie";
-import { Column, Param, type SQL } from "drizzle-orm";
 import * as schema from "@cadence/db";
+import { findFakeUserForUpdate, findFakeUsers } from "./helpers/fake-user-where.js";
 import { makeIdTokenVerifier, buildAuthorizeUrl, microsoftJwksUrl, type EntraClaims, type TokenExchanger } from "../src/auth/entra.js";
 import { authRoutes, type AuthDeps } from "../src/routes/auth.js";
 
@@ -28,7 +28,27 @@ describe("makeIdTokenVerifier", () => {
     const { verify, sign } = await setup();
     const token = await sign({ oid: "user-oid-1", tid: TENANT, preferred_username: "a@example.com", name: "Alice" });
     const claims = await verify(token);
-    expect(claims).toEqual({ oid: "user-oid-1", email: "a@example.com", name: "Alice" });
+    expect(claims).toEqual({
+      oid: "user-oid-1",
+      email: "a@example.com",
+      name: "Alice",
+      emailClaimPresent: false,
+    });
+  });
+
+  it("prefers the email claim when present and marks it linkable", async () => {
+    const { verify, sign } = await setup();
+    const token = await sign({
+      oid: "user-oid-2",
+      tid: TENANT,
+      preferred_username: "upn@example.com",
+      email: "mailbox@example.com",
+      name: "Alice",
+    });
+    await expect(verify(token)).resolves.toMatchObject({
+      email: "mailbox@example.com",
+      emailClaimPresent: true,
+    });
   });
 
   it("rejects a token from a different tenant", async () => {
@@ -97,22 +117,7 @@ function makeFakeDb() {
     timezone: "timezone",
   };
 
-  function parseEq(where: unknown): { key: keyof UserRow; value: unknown } {
-    let col: string | undefined;
-    let value: unknown;
-    for (const chunk of (where as SQL).queryChunks) {
-      if (chunk instanceof Column) col = chunk.name;
-      else if (chunk instanceof Param) value = chunk.value;
-    }
-    const key = col ? FIELDS[col] : undefined;
-    if (!key) throw new Error(`fake db: unsupported where clause (column: ${col ?? "?"})`);
-    return { key, value };
-  }
-
-  const findUser = (where: unknown): UserRow | undefined => {
-    const { key, value } = parseEq(where);
-    return users.find((u) => u[key] === value);
-  };
+  const findUser = (where: unknown): UserRow | undefined => findFakeUsers(users, FIELDS, where)[0];
 
   function insertUser(vals: Partial<UserRow>, conflictSet?: Partial<UserRow>): UserRow {
     if (vals.entraOid != null) {
@@ -159,6 +164,7 @@ function makeFakeDb() {
     query: {
       users: {
         findFirst: async ({ where }: { where: unknown }) => findUser(where),
+        findMany: async ({ where }: { where: unknown }) => findFakeUsers(users, FIELDS, where),
       },
     },
     insert(table: unknown) {
@@ -186,9 +192,17 @@ function makeFakeDb() {
       return {
         set(vals: Partial<UserRow>) {
           return {
-            where: async (where: unknown) => {
-              const row = findUser(where);
-              if (row) Object.assign(row, vals);
+            where: (where: unknown) => {
+              const run = async () => {
+                const row = findFakeUserForUpdate(users, FIELDS, where);
+                if (row) Object.assign(row, vals);
+                return row ? [{ id: row.id }] : [];
+              };
+              return {
+                returning: run,
+                then: (ok?: (v: unknown) => unknown, err?: (e: unknown) => unknown) =>
+                  run().then(ok, err),
+              };
             },
           };
         },
@@ -200,7 +214,7 @@ function makeFakeDb() {
 }
 
 async function makeAuthApp(db: AuthDeps["db"]) {
-  const current: EntraClaims = { oid: "", email: "", name: "" };
+  const current: EntraClaims = { oid: "", email: "", name: "", emailClaimPresent: false };
   const app = Fastify({ logger: false });
   await app.register(cookie, { secret: "s".repeat(48) });
   const exchange: TokenExchanger = async () => ({ idToken: "idt", accessToken: "at", refreshToken: "rt", expiresIn: 3600 });
@@ -283,6 +297,31 @@ describe("auth callback slug generation", () => {
     const res = await login({ oid: "oid-cjk", email: "纯汉字@x.com", name: "汉" });
     expect(res.statusCode).toBe(302);
     expect(fake.users[0]?.slug).toBe("user");
+    await app.close();
+  });
+
+  it("does not link onto an existing email when the ID token has no email claim", async () => {
+    const fake = makeFakeDb();
+    fake.users.push({
+      id: "user-0",
+      entraOid: null,
+      googleSub: "g-existing",
+      cloudflareSub: null,
+      email: "host@example.com",
+      name: "Host",
+      slug: "host",
+      timezone: "UTC",
+    });
+    const { app, login } = await makeAuthApp(fake.db);
+    const res = await login({
+      oid: "oid-new",
+      email: "host@example.com",
+      name: "Host",
+      emailClaimPresent: false,
+    });
+    expect(res.statusCode).toBe(400);
+    expect(fake.users).toHaveLength(1);
+    expect(fake.users[0]?.entraOid).toBeNull();
     await app.close();
   });
 });

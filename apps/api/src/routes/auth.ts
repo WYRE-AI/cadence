@@ -189,7 +189,10 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
           subject: claims.oid,
           email: claims.email,
           name: claims.name,
-          emailVerified: true, // Entra id_token email is tenant-verified
+          emailVerified: true,
+          // Link by email only when the ID token carries the `email` claim.
+          // preferred_username alone is not treated as mailbox ownership.
+          allowEmailLink: claims.emailClaimPresent === true,
         });
 
         const expiresAt = Date.now() + tokens.expiresIn * 1000;
@@ -290,6 +293,8 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
           email: claims.email,
           name: claims.name,
           emailVerified: true, // verifier requires email_verified === true
+          // Workspace hd + allowlist makes Google authoritative for this mailbox.
+          allowEmailLink: typeof claims.hd === "string" && claims.hd.length > 0,
         });
 
         await mintSession(reply, deps, userId, "google");
@@ -329,6 +334,7 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
           email: claims.email,
           name: claims.name,
           emailVerified: true, // Access JWT is the verified identity
+          allowEmailLink: true,
         });
         await mintSession(reply, deps, userId, "cloudflare");
         return { userId };
@@ -391,6 +397,7 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
               email: claims.email,
               name: claims.name,
               emailVerified: true,
+              allowEmailLink: true,
             });
             await mintSession(reply, deps, userId, "cloudflare");
             const user = await deps.db.query.users.findFirst({ where: eq(schema.users.id, userId) });
