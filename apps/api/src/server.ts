@@ -23,6 +23,7 @@ import { getPublicPoll, castBallot } from "./services/polls.js";
 import { getPublicRoutingForm, evaluateRoutingForm } from "./services/routing.js";
 import { recordPageView } from "./services/analytics.js";
 import { BrandingService, brandingDefaultsFromEnv } from "./services/branding.js";
+import { BRAND_REFRESH_TIMEOUT_MS } from "./services/brand-refresh.js";
 import { ResendEmailSender } from "./email.js";
 import { ZoomMeetingLinkProvider } from "./zoom.js";
 import { BullMqReminderScheduler } from "./reminders.js";
@@ -79,7 +80,7 @@ const notify: NotifyDeps = {
   reminders: reminderScheduler,
   publicBaseUrl: config.PUBLIC_BASE_URL,
   refreshBrand: async () => {
-    await branding.syncEmailBrand();
+    await branding.syncEmailBrand({ timeoutMs: BRAND_REFRESH_TIMEOUT_MS });
   },
 };
 
@@ -208,7 +209,7 @@ await app.listen({ port: config.PORT, host: "0.0.0.0" });
 console.log(`cadence api listening on :${config.PORT}`);
 if (config.REDIS_URL) {
   startReminderWorker(bullConnection, db, emailSender, config.PUBLIC_BASE_URL, async () => {
-    await branding.syncEmailBrand();
+    await branding.syncEmailBrand({ timeoutMs: BRAND_REFRESH_TIMEOUT_MS });
   });
   // eslint-disable-next-line no-console
   console.log("reminder worker started");

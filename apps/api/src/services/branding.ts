@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import * as schema from "@cadence/db";
 import {
   brandingOverridesInput,
@@ -21,6 +21,15 @@ export interface BrandingEnvDefaults {
 
 const DEFAULT_PRIMARY = "#EDE947";
 const DEFAULT_ACCENT = "#00C9DB";
+const MAX_STATEMENT_TIMEOUT_MS = 60_000;
+
+/** Positive integer milliseconds, capped so a bad caller cannot disable the bound. */
+export function safeStatementTimeoutMs(timeoutMs: number): number {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new Error("branding statement timeout must be a positive integer");
+  }
+  return Math.min(MAX_STATEMENT_TIMEOUT_MS, Math.max(1, Math.floor(timeoutMs)));
+}
 
 export function brandingDefaultsFromEnv(env: {
   BRAND_NAME?: string;
@@ -98,16 +107,14 @@ export class BrandingService {
     this.generation += 1;
   }
 
-  async getResolved(): Promise<ResolvedBranding> {
+  async getResolved(opts?: { timeoutMs?: number }): Promise<ResolvedBranding> {
     for (;;) {
       const gen = this.generation;
       const now = Date.now();
       if (this.cache && this.cache.gen === gen && now - this.cache.at < this.ttlMs) {
         return this.cache.value;
       }
-      const row = await this.db.query.brandingSettings.findFirst({
-        where: eq(schema.brandingSettings.id, 1),
-      });
+      const row = await this.readSettings(opts?.timeoutMs);
       if (this.generation !== gen) continue;
       const value = merge(this.defaults, row);
       this.cache = { value, at: now, gen };
@@ -115,12 +122,35 @@ export class BrandingService {
     }
   }
 
+  /**
+   * Read the singleton branding row. When `timeoutMs` is set, the statement
+   * runs under a transaction-local `statement_timeout` so a blocked read is
+   * cancelled by Postgres and its pooled connection is released. Other queries
+   * keep the pool default.
+   */
+  private async readSettings(timeoutMs?: number) {
+    if (timeoutMs == null) {
+      return this.db.query.brandingSettings.findFirst({
+        where: eq(schema.brandingSettings.id, 1),
+      });
+    }
+    const ms = safeStatementTimeoutMs(timeoutMs);
+    return this.db.transaction(async (tx) => {
+      // Transaction-local: Postgres cancels this read and returns the
+      // connection to the pool. Other queries keep the session default.
+      await tx.execute(sql`select set_config('statement_timeout', ${String(ms)}, true)`);
+      return tx.query.brandingSettings.findFirst({
+        where: eq(schema.brandingSettings.id, 1),
+      });
+    });
+  }
+
   /** Load DB branding and apply it to the process-local email renderer. */
-  async syncEmailBrand(): Promise<ResolvedBranding> {
+  async syncEmailBrand(opts?: { timeoutMs?: number }): Promise<ResolvedBranding> {
     // Bypass TTL so other replicas (and this process after another replica's
     // save) pick up persisted branding before sending mail.
     this.invalidate();
-    const resolved = await this.getResolved();
+    const resolved = await this.getResolved(opts);
     configureEmailBrand({
       name: resolved.brandName,
       logoUrl: resolved.logoUrl,

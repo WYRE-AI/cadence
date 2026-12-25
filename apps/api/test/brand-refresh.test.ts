@@ -1,0 +1,86 @@
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { startTestDb, type TestDb } from "./helpers/pg.js";
+import { makeDb, type Db } from "../src/db.js";
+import { BrandingService, brandingDefaultsFromEnv } from "../src/services/branding.js";
+import {
+  refreshBrandBounded,
+  BRAND_REFRESH_FALLBACK_SLACK_MS,
+} from "../src/services/brand-refresh.js";
+
+let tdb: TestDb;
+let db: Db;
+
+beforeAll(async () => {
+  tdb = await startTestDb();
+  db = makeDb(tdb.url).db;
+}, 120_000);
+
+afterAll(async () => {
+  await tdb?.stop();
+});
+
+describe("refreshBrandBounded", () => {
+  it("coalesces concurrent callers onto one in-flight refresh", async () => {
+    let calls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const refresh = async () => {
+      calls += 1;
+      await gate;
+    };
+    const first = refreshBrandBounded(refresh, "coalesce-a", 1_000);
+    const second = refreshBrandBounded(refresh, "coalesce-b", 1_000);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(calls).toBe(1);
+    release();
+    await Promise.all([first, second]);
+    expect(calls).toBe(1);
+  });
+
+  it("cancels a blocked branding read in Postgres and leaves the pool usable", async () => {
+    const svc = new BrandingService(
+      db,
+      brandingDefaultsFromEnv({ BRAND_NAME: "Cadence" }),
+    );
+    await tdb.sql.begin(async (lock) => {
+      await lock`LOCK TABLE branding_settings IN ACCESS EXCLUSIVE MODE`;
+      const started = Date.now();
+      // Distinct callbacks so single-flight cannot hide a leaked connection.
+      await Promise.all(
+        Array.from({ length: 10 }, (_, i) =>
+          refreshBrandBounded(
+            async () => {
+              await svc.syncEmailBrand({ timeoutMs: 300 });
+            },
+            `pool-${i}`,
+            300,
+          ),
+        ),
+      );
+      expect(Date.now() - started).toBeLessThan(300 + BRAND_REFRESH_FALLBACK_SLACK_MS + 1_500);
+      const queryStarted = Date.now();
+      await db.query.users.findFirst();
+      expect(Date.now() - queryStarted).toBeLessThan(1_500);
+    });
+  });
+
+  it("handles refresh failures and fallback timeouts without unhandled rejections", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      await refreshBrandBounded(async () => {
+        throw new Error("branding db down");
+      }, "reject");
+      await refreshBrandBounded(() => new Promise<void>(() => {}), "hang", 40);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+});

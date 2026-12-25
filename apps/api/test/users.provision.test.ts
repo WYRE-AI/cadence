@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { startTestDb, type TestDb } from "./helpers/pg.js";
 import { makeDb, type Db } from "../src/db.js";
 import { provisionUser } from "../src/services/users.js";
+import { inspectWhere } from "./helpers/fake-user-where.js";
 
 let tdb: TestDb;
 let db: Db;
@@ -176,10 +177,16 @@ describe("provisionUser", () => {
     };
     let subjectLookups = 0;
     let emailLookups = 0;
+    const findFirstWheres: Array<{ cols: string[]; params: unknown[] }> = [];
     const fakeDb = {
       query: {
         users: {
-          findFirst: async () => {
+          findFirst: async ({ where }: { where: unknown }) => {
+            const seen = inspectWhere(where);
+            findFirstWheres.push(seen);
+            if (seen.cols.includes("email")) {
+              throw new Error("recovery must not look up by email");
+            }
             subjectLookups += 1;
             // First lookup is the pre-insert subject miss. Later lookups are
             // slug availability, then the post-conflict subject reload.
@@ -225,6 +232,9 @@ describe("provisionUser", () => {
     expect(decoy.cloudflareSub).toBeNull();
     expect(decoy.entraOid).toBe("oid-decoy");
     expect(decoy.name).toBe("Decoy");
+    expect(findFirstWheres.every((seen) => !seen.cols.includes("email"))).toBe(true);
+    expect(findFirstWheres.at(-1)?.cols).toContain("cloudflare_sub");
+    expect(findFirstWheres.at(-1)?.params).toContain("cf-insert-race");
   });
 
   it("does not recover a Cloudflare insert conflict by email linking", async () => {
@@ -240,11 +250,19 @@ describe("provisionUser", () => {
     };
     let emailLookups = 0;
     let updated = false;
+    const findFirstWheres: Array<{ cols: string[]; params: unknown[] }> = [];
     const conflict = new Error('duplicate key value violates unique constraint "users_email_unique"');
     const fakeDb = {
       query: {
         users: {
-          findFirst: async () => undefined,
+          findFirst: async ({ where }: { where: unknown }) => {
+            const seen = inspectWhere(where);
+            findFirstWheres.push(seen);
+            if (seen.cols.includes("email")) {
+              throw new Error("recovery must not look up by email");
+            }
+            return undefined;
+          },
           findMany: async () => {
             emailLookups += 1;
             // The pre-insert lookup misses. A post-conflict email lookup would
@@ -281,6 +299,9 @@ describe("provisionUser", () => {
     expect(updated).toBe(false);
     expect(decoy.cloudflareSub).toBeNull();
     expect(decoy.entraOid).toBe("oid-email-only");
+    expect(findFirstWheres.every((seen) => !seen.cols.includes("email"))).toBe(true);
+    expect(findFirstWheres.at(-1)?.cols).toContain("cloudflare_sub");
+    expect(findFirstWheres.at(-1)?.params).toContain("cf-email-only");
   });
 
   it("keeps sign-in working when normalizing email would collide with a legacy case variant", async () => {
