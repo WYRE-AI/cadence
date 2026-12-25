@@ -10,6 +10,7 @@ import { analyticsRoutes, type AnalyticsDeps } from "./routes/analytics.js";
 import { authRoutes, type AuthDeps } from "./routes/auth.js";
 import { brandingRoutes, type BrandingDeps } from "./routes/branding.js";
 import { calendarsRoutes, type CalendarsDeps } from "./routes/calendars.js";
+import { adminCsrfOrigins, isMutatingAdminRequest, mutatingAdminOriginAllowed } from "./auth/csrf.js";
 import { availabilityRoutes } from "./routes/availability.js";
 import { bookingRoutes } from "./routes/bookings.js";
 import { eventTypeRoutes } from "./routes/event-types.js";
@@ -78,6 +79,15 @@ export async function buildApp(opts: BuildOptions = {}): Promise<FastifyInstance
   await app.register(cookie, { secret: config.SESSION_SECRET });
   app.decorate("config", config);
   await app.register(healthRoutes);
+
+  // CSRF defense-in-depth on mutating /v1/admin/* (SameSite=Lax cookies remain primary).
+  const csrfOrigins = adminCsrfOrigins(config);
+  app.addHook("preHandler", async (req, reply) => {
+    if (!isMutatingAdminRequest(req)) return;
+    if (!mutatingAdminOriginAllowed(req, csrfOrigins)) {
+      return reply.code(403).send({ error: "forbidden_origin" });
+    }
+  });
 
   if (opts.deps) {
     app.decorate("deps", opts.deps);

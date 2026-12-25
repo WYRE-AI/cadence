@@ -17,18 +17,20 @@ const NAV: NavEntry[] = [
   { to: "/admin/branding", label: "Branding", icon: PaletteIcon },
 ];
 
-async function signOut(): Promise<void> {
+export async function signOut(): Promise<void> {
+  let redirected = false;
   try {
     const res = await fetch("/v1/auth/logout", { method: "POST", credentials: "include" });
     if (res.ok && res.status !== 204) {
       const body = (await res.json().catch(() => null)) as { logoutUrl?: string } | null;
       if (body?.logoutUrl) {
+        redirected = true;
         window.location.href = body.logoutUrl;
         return;
       }
     }
   } finally {
-    if (!window.location.href.includes("cdn-cgi/access/logout")) {
+    if (!redirected) {
       window.location.href = "/";
     }
   }

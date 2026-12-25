@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { SignJWT, exportJWK, generateKeyPair, createLocalJWKSet } from "jose";
+import { SignJWT, exportJWK, generateKeyPair, createLocalJWKSet, type JWTVerifyGetKey } from "jose";
 import Fastify from "fastify";
 import cookie from "@fastify/cookie";
 import { Column, Param, type SQL } from "drizzle-orm";
@@ -328,6 +328,42 @@ describe("cloudflare auth routes", () => {
     });
     expect(logout.statusCode).toBe(200);
     expect(logout.json()).toMatchObject({ logoutUrl: cloudflareLogoutUrl(TEAM) });
+    await app.close();
+  });
+
+  it("reuses one JWKS verifier for /v1/auth/me auto-exchange across requests", async () => {
+    const { sign, jwks } = await setup();
+    const token = await sign({ sub: "cf-me", email: "me@acme.com", name: "Me" });
+    let jwksCalls = 0;
+    const counting: JWTVerifyGetKey = async (protectedHeader, jwt) => {
+      jwksCalls += 1;
+      return jwks(protectedHeader, jwt);
+    };
+    const fake = makeFakeDb();
+    const app = Fastify({ logger: false });
+    await app.register(cookie, { secret: "s".repeat(48) });
+    await authRoutes(app, {
+      webBaseUrl: "http://localhost:5173",
+      sessionSecret: "s".repeat(48),
+      tokenEncKey: Buffer.alloc(32, 1).toString("base64"),
+      secureCookies: false,
+      db: fake.db,
+      cloudflare: { teamDomain: TEAM, aud: AUD, allowedDomains: ["acme.com"], jwks: counting },
+    });
+    const first = await app.inject({
+      method: "GET",
+      url: "/v1/auth/me",
+      headers: { "cf-access-jwt-assertion": token },
+    });
+    expect(first.statusCode).toBe(200);
+    const second = await app.inject({
+      method: "GET",
+      url: "/v1/auth/me",
+      headers: { "cf-access-jwt-assertion": token },
+    });
+    expect(second.statusCode).toBe(200);
+    expect(jwksCalls).toBe(2);
+    expect(fake.users).toHaveLength(1);
     await app.close();
   });
 });

@@ -8,7 +8,9 @@ import type { GoogleTokenExchanger } from "../auth/google.js";
 import {
   buildGoogleWorkspaceAuthorizeUrl,
   makeGoogleWorkspaceIdTokenVerifier,
+  makeGoogleWorkspaceJwks,
   makeGoogleWorkspaceTokenExchanger,
+  oauthTimingSafeEqual,
   pkceChallengeS256,
   randomOAuthValue,
   type GoogleWorkspaceTokenExchanger,
@@ -134,6 +136,16 @@ async function mintSession(
 export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<void> {
   const providers = enabledProviders(deps);
 
+  // Process-lifetime Cloudflare Access verifier (shared JWKS cache).
+  const cloudflareVerify = deps.cloudflare
+    ? makeCloudflareAccessVerifier({
+        teamDomain: deps.cloudflare.teamDomain,
+        aud: deps.cloudflare.aud,
+        allowedDomains: deps.cloudflare.allowedDomains,
+        jwks: deps.cloudflare.jwks,
+      })
+    : null;
+
   app.get("/v1/auth/providers", async (_req, reply) => {
     const body: AuthProvidersResponse = {
       providers,
@@ -165,7 +177,7 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
     app.get("/v1/auth/callback", async (req, reply) => {
       const { code, state } = req.query as { code?: string; state?: string };
       const expected = req.cookies[STATE_COOKIE];
-      if (!code || !state || !expected || state !== expected) {
+      if (!code || !oauthTimingSafeEqual(state, expected)) {
         return reply.code(400).send({ error: "invalid_state" });
       }
       try {
@@ -229,6 +241,8 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
         redirectUri: gw.redirectUri,
         fetchImpl: gw.fetchImpl,
       });
+    // Reuse one JWKS set for the process lifetime (cache + cooldown live here).
+    const gwJwks = gw.jwks ?? makeGoogleWorkspaceJwks();
 
     app.get("/v1/auth/google-workspace/login", async (_req, reply) => {
       const state = randomOAuthValue();
@@ -255,7 +269,7 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
       const expectedState = req.cookies[GW_STATE_COOKIE];
       const nonce = req.cookies[GW_NONCE_COOKIE];
       const verifier = req.cookies[GW_VERIFIER_COOKIE];
-      if (!code || !state || !expectedState || state !== expectedState || !nonce || !verifier) {
+      if (!code || !oauthTimingSafeEqual(state, expectedState) || !nonce || !verifier) {
         return reply.code(400).send({ error: "invalid_state" });
       }
       try {
@@ -266,7 +280,7 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
             clientId: gw.clientId,
             nonce,
             allowedDomains: gw.allowedDomains,
-            jwks: gw.jwks,
+            jwks: gwJwks,
           });
         const claims = await verify(tokens.idToken);
 
@@ -294,14 +308,9 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
   }
 
   // ── Cloudflare Access ───────────────────────────────────────────────────
-  if (deps.cloudflare) {
+  if (deps.cloudflare && cloudflareVerify) {
     const cf = deps.cloudflare;
-    const verify = makeCloudflareAccessVerifier({
-      teamDomain: cf.teamDomain,
-      aud: cf.aud,
-      allowedDomains: cf.allowedDomains,
-      jwks: cf.jwks,
-    });
+    const verify = cloudflareVerify;
 
     async function exchangeCloudflare(
       req: FastifyRequest,
@@ -368,20 +377,14 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
     if (!token) {
       // Optional seamless Access exchange: behind Cloudflare Access with no
       // Cadence session yet, mint one from the verified JWT.
-      if (deps.cloudflare?.autoExchange !== false && deps.cloudflare) {
+      if (deps.cloudflare?.autoExchange !== false && deps.cloudflare && cloudflareVerify) {
         const cfJwt = extractCloudflareJwt(
           req.headers as Record<string, string | string[] | undefined>,
           req.cookies as Record<string, string | undefined>,
         );
         if (cfJwt) {
-          const verify = makeCloudflareAccessVerifier({
-            teamDomain: deps.cloudflare.teamDomain,
-            aud: deps.cloudflare.aud,
-            allowedDomains: deps.cloudflare.allowedDomains,
-            jwks: deps.cloudflare.jwks,
-          });
           try {
-            const claims = await verify(cfJwt);
+            const claims = await cloudflareVerify(cfJwt);
             const userId = await provisionUser(deps.db, {
               provider: "cloudflare",
               subject: claims.sub,
@@ -432,7 +435,7 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
     app.get("/v1/auth/google/callback", async (req, reply) => {
       const { code, state } = req.query as { code?: string; state?: string };
       const expected = req.cookies[GOOGLE_STATE_COOKIE];
-      if (!code || !state || !expected || state !== expected) {
+      if (!code || !oauthTimingSafeEqual(state, expected)) {
         return reply.code(400).send({ error: "invalid_state" });
       }
       const sessionToken = req.cookies[SESSION_COOKIE];

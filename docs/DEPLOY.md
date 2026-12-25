@@ -43,8 +43,10 @@ Scope GUIDs: `Calendars.ReadWrite=1ec239c2-d7c9-4623-a91a-a9775856bb36`, `offlin
 
 > **Auth:** Staff admin login supports Entra ID (`ENTRA_*`), Google Workspace
 > (`GOOGLE_AUTH_*`), and/or Cloudflare Access (`CF_ACCESS_*`) — enable any
-> combination. Entra remains single-tenant (`AzureADMyOrg`). There is no local
-> username/password login.
+> combination. When Google Workspace login is enabled, `GOOGLE_AUTH_ALLOWED_DOMAINS`
+> is **required** (the API refuses to boot without a non-empty allowlist; consumer
+> accounts without a matching `hd` are rejected). Entra remains single-tenant
+> (`AzureADMyOrg`). There is no local username/password login.
 
 ## 2. Generate secrets
 ```bash

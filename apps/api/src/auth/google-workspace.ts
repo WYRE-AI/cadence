@@ -4,7 +4,7 @@
  * Completely separate from apps/api/src/auth/google.ts (Google Calendar connect).
  * Self-hosters can enable Workspace login, Calendar connect, both, or neither.
  */
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 
 export interface GoogleWorkspaceClaims {
@@ -53,6 +53,20 @@ export function pkceChallengeS256(verifier: string): string {
 
 export function randomOAuthValue(bytes = 32): string {
   return randomBytes(bytes).toString("base64url");
+}
+
+/** Constant-time string compare for OAuth state/nonce (length mismatch → false). */
+export function oauthTimingSafeEqual(a: string | undefined, b: string | undefined): boolean {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+  if (left.length !== right.length) return false;
+  return timingSafeEqual(left, right);
+}
+
+/** Shared Google JWKS (cached; refresh on unknown kid). */
+export function makeGoogleWorkspaceJwks(): JWTVerifyGetKey {
+  return createRemoteJWKSet(new URL(GOOGLE_JWKS_URL));
 }
 
 export interface GoogleWorkspaceTokenSet {
@@ -112,29 +126,35 @@ export interface GoogleWorkspaceVerifierOptions {
   clientId: string;
   /** Expected nonce from the authorize round-trip. */
   nonce: string;
-  /** Optional Workspace domain allowlist (lowercase). */
-  allowedDomains?: string[];
+  /** Workspace domain allowlist (lowercase). Must be non-empty — fail closed. */
+  allowedDomains: string[];
   jwks?: JWTVerifyGetKey;
 }
 
 /**
  * Verify a Google ID token: signature (JWKS), iss, aud, exp, nonce, and
- * email_verified === true (fail-closed). When allowedDomains is set, require
- * BOTH matching `hd` and matching email domain.
+ * email_verified === true (fail-closed). Always requires a matching `hd`
+ * claim AND matching email domain against the allowlist (rejects consumer
+ * accounts that lack `hd`).
  */
 export function makeGoogleWorkspaceIdTokenVerifier(opts: GoogleWorkspaceVerifierOptions) {
-  const jwks = opts.jwks ?? createRemoteJWKSet(new URL(GOOGLE_JWKS_URL));
+  const jwks = opts.jwks ?? makeGoogleWorkspaceJwks();
   const allowed = (opts.allowedDomains ?? []).map((d) => d.toLowerCase()).filter(Boolean);
+  if (allowed.length === 0) {
+    throw new Error("GOOGLE_AUTH_ALLOWED_DOMAINS must be a non-empty allowlist");
+  }
 
   return async function verifyIdToken(idToken: string): Promise<GoogleWorkspaceClaims> {
     const { payload } = await jwtVerify(idToken, jwks, {
       audience: opts.clientId,
+      algorithms: ["RS256"],
     });
 
     const iss = typeof payload.iss === "string" ? payload.iss : "";
     if (!GOOGLE_ISSUERS.has(iss)) throw new Error("invalid google id_token issuer");
 
-    if (payload.nonce !== opts.nonce) throw new Error("invalid google id_token nonce");
+    const nonce = typeof payload.nonce === "string" ? payload.nonce : "";
+    if (!oauthTimingSafeEqual(nonce, opts.nonce)) throw new Error("invalid google id_token nonce");
 
     if (payload.email_verified !== true) {
       throw new Error("google id_token email_verified is not true");
@@ -154,13 +174,11 @@ export function makeGoogleWorkspaceIdTokenVerifier(opts: GoogleWorkspaceVerifier
     const hd = typeof payload.hd === "string" ? payload.hd.toLowerCase() : undefined;
     const emailDomain = email.includes("@") ? email.split("@").pop()!.toLowerCase() : "";
 
-    if (allowed.length > 0) {
-      if (!hd || !allowed.includes(hd)) {
-        throw new Error("google id_token hd not in GOOGLE_AUTH_ALLOWED_DOMAINS");
-      }
-      if (!emailDomain || !allowed.includes(emailDomain)) {
-        throw new Error("google email domain not in GOOGLE_AUTH_ALLOWED_DOMAINS");
-      }
+    if (!hd || !allowed.includes(hd)) {
+      throw new Error("google id_token hd not in GOOGLE_AUTH_ALLOWED_DOMAINS");
+    }
+    if (!emailDomain || !allowed.includes(emailDomain)) {
+      throw new Error("google email domain not in GOOGLE_AUTH_ALLOWED_DOMAINS");
     }
 
     return { sub, email, name, hd };

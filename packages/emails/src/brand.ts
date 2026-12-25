@@ -1,4 +1,4 @@
-import { normalizeHttpUrl } from "@cadence/shared";
+import { normalizeHttpUrl, BRAND_HEX_COLOR } from "@cadence/shared";
 
 /** White-label brand settings for transactional emails.
  *  Call `configureEmailBrand` from the API process at startup (and after admin
@@ -33,10 +33,22 @@ function safeUrl(value: string | undefined): string | undefined {
   return normalizeHttpUrl(value) ?? "";
 }
 
+function safeHex(value: string | undefined, fallback: string): string {
+  if (value === undefined) return fallback;
+  const trimmed = value.trim();
+  return BRAND_HEX_COLOR.test(trimmed) ? trimmed : fallback;
+}
+
 export function configureEmailBrand(partial: Partial<EmailBrand>): void {
   const next = { ...current, ...partial };
   if (partial.logoUrl !== undefined) next.logoUrl = safeUrl(partial.logoUrl) ?? "";
   if (partial.websiteUrl !== undefined) next.websiteUrl = safeUrl(partial.websiteUrl) ?? "";
+  if (partial.primaryColor !== undefined) {
+    next.primaryColor = safeHex(partial.primaryColor, defaults.primaryColor);
+  }
+  if (partial.accentColor !== undefined) {
+    next.accentColor = safeHex(partial.accentColor, defaults.accentColor);
+  }
   current = next;
 }
 

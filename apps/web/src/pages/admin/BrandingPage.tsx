@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import type { ResolvedBranding } from "@cadence/shared";
 import type { AdminApiClient } from "../../api/admin.js";
 import { PageHeader } from "../../components/AppShell.js";
-import { BrandMark, useBrand, viteBrandDefaults } from "../../lib/brand.js";
+import { BrandMark, sanitizeBrandColor, sanitizeBrandUrl, useBrand, viteBrandDefaults } from "../../lib/brand.js";
 
 export interface BrandingPageProps {
   api: AdminApiClient;
@@ -53,6 +53,10 @@ export function BrandingPage({ api, onSaved }: BrandingPageProps) {
 
   const preview: ResolvedBranding = {
     ...form,
+    logoUrl: sanitizeBrandUrl(form.logoUrl),
+    websiteUrl: sanitizeBrandUrl(form.websiteUrl),
+    primaryColor: sanitizeBrandColor(form.primaryColor, viteBrandDefaults().primaryColor),
+    accentColor: sanitizeBrandColor(form.accentColor, viteBrandDefaults().accentColor),
     hasOverrides,
   };
 
@@ -182,7 +186,7 @@ export function BrandingPage({ api, onSaved }: BrandingPageProps) {
             }}
           >
             {preview.logoUrl ? (
-              <img src={preview.logoUrl} alt="" width={48} height={48} style={{ objectFit: "contain" }} />
+              <img src={sanitizeBrandUrl(preview.logoUrl)} alt="" width={48} height={48} style={{ objectFit: "contain" }} />
             ) : (
               <span style={{ display: "inline-flex" }}>
                 <BrandMark size={48} title={preview.brandName} />

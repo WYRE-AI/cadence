@@ -1,5 +1,6 @@
+import { readFileSync } from "node:fs";
 import { describe, it, expect } from "vitest";
-import { SignJWT, exportJWK, generateKeyPair, createLocalJWKSet } from "jose";
+import { SignJWT, exportJWK, generateKeyPair, createLocalJWKSet, type JWTVerifyGetKey } from "jose";
 import Fastify from "fastify";
 import cookie from "@fastify/cookie";
 import { Column, Param, type SQL } from "drizzle-orm";
@@ -9,6 +10,7 @@ import {
   makeGoogleWorkspaceIdTokenVerifier,
   pkceChallengeS256,
   parseDomainAllowlist,
+  oauthTimingSafeEqual,
 } from "../src/auth/google-workspace.js";
 import { authRoutes, type AuthDeps } from "../src/routes/auth.js";
 
@@ -24,7 +26,7 @@ async function setupVerifier(opts?: { allowedDomains?: string[]; nonce?: string 
   const verify = makeGoogleWorkspaceIdTokenVerifier({
     clientId: CLIENT,
     nonce,
-    allowedDomains: opts?.allowedDomains,
+    allowedDomains: opts?.allowedDomains ?? ["acme.com"],
     jwks,
   });
   const sign = (claims: Record<string, unknown>, extra?: { iss?: string; aud?: string; exp?: string }) =>
@@ -36,6 +38,16 @@ async function setupVerifier(opts?: { allowedDomains?: string[]; nonce?: string 
       .sign(privateKey);
   return { verify, sign, nonce, jwks };
 }
+
+describe("oauthTimingSafeEqual", () => {
+  it("accepts equal strings and rejects mismatches without throwing on length", () => {
+    expect(oauthTimingSafeEqual("abc", "abc")).toBe(true);
+    expect(oauthTimingSafeEqual("abc", "abd")).toBe(false);
+    expect(oauthTimingSafeEqual("short", "much-longer-value")).toBe(false);
+    expect(oauthTimingSafeEqual(undefined, "abc")).toBe(false);
+    expect(oauthTimingSafeEqual("abc", undefined)).toBe(false);
+  });
+});
 
 describe("parseDomainAllowlist", () => {
   it("splits, trims, and lowercases", () => {
@@ -67,6 +79,21 @@ describe("buildGoogleWorkspaceAuthorizeUrl", () => {
 });
 
 describe("makeGoogleWorkspaceIdTokenVerifier", () => {
+  it("throws when the domain allowlist is empty (fail closed)", async () => {
+    const { publicKey } = await generateKeyPair("RS256");
+    const jwk = await exportJWK(publicKey);
+    jwk.kid = "gk1";
+    const jwks = createLocalJWKSet({ keys: [jwk] });
+    expect(() =>
+      makeGoogleWorkspaceIdTokenVerifier({
+        clientId: CLIENT,
+        nonce: "n",
+        allowedDomains: [],
+        jwks,
+      }),
+    ).toThrow(/GOOGLE_AUTH_ALLOWED_DOMAINS/);
+  });
+
   it("accepts a verified Workspace token", async () => {
     const { verify, sign } = await setupVerifier({ allowedDomains: ["acme.com"] });
     const token = await sign({
@@ -115,6 +142,47 @@ describe("makeGoogleWorkspaceIdTokenVerifier", () => {
       nonce: "wrong",
     });
     await expect(verify(token)).rejects.toThrow(/nonce/i);
+  });
+
+  it("rejects a nonce with a different length (timing-safe compare)", async () => {
+    const { verify, sign } = await setupVerifier({ nonce: "expected-nonce" });
+    const token = await sign({
+      sub: "g1",
+      email: "a@acme.com",
+      email_verified: true,
+      hd: "acme.com",
+      nonce: "short",
+    });
+    await expect(verify(token)).rejects.toThrow(/nonce/i);
+  });
+
+  it("rejects HS256 tokens (algorithms pinned to RS256)", async () => {
+    const { verify } = await setupVerifier({ allowedDomains: ["acme.com"] });
+    const hs = new TextEncoder().encode("not-the-rsa-key-but-long-enough!!");
+    const token = await new SignJWT({
+      sub: "g1",
+      email: "a@acme.com",
+      email_verified: true,
+      hd: "acme.com",
+      nonce: "nonce-abc",
+    })
+      .setProtectedHeader({ alg: "HS256", kid: "gk1" })
+      .setIssuer("https://accounts.google.com")
+      .setAudience(CLIENT)
+      .setExpirationTime("5m")
+      .sign(hs);
+    await expect(verify(token)).rejects.toThrow();
+  });
+
+  it("rejects consumer accounts that lack hd", async () => {
+    const { verify, sign } = await setupVerifier({ allowedDomains: ["acme.com"] });
+    const token = await sign({
+      sub: "g1",
+      email: "person@gmail.com",
+      email_verified: true,
+      nonce: "nonce-abc",
+    });
+    await expect(verify(token)).rejects.toThrow(/hd/i);
   });
 
   it("rejects @gmail.com when GOOGLE_AUTH_ALLOWED_DOMAINS is set", async () => {
@@ -303,7 +371,7 @@ describe("google workspace auth routes", () => {
         clientId: CLIENT,
         clientSecret: "secret",
         redirectUri: "http://localhost:3000/v1/auth/google-workspace/callback",
-        allowedDomains: [],
+        allowedDomains: ["acme.com"],
         exchange: async () => ({ idToken: "x", accessToken: "a", expiresIn: 3600 }),
       },
     });
@@ -380,12 +448,78 @@ describe("google workspace auth routes", () => {
         clientId: CLIENT,
         clientSecret: "secret",
         redirectUri: "http://localhost:3000/v1/auth/google-workspace/callback",
-        allowedDomains: [],
+        allowedDomains: ["acme.com"],
       },
     });
     const res = await app.inject({ method: "GET", url: "/v1/auth/providers" });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ providers: ["google"], defaultProvider: "google" });
     await app.close();
+  });
+
+  it("callback reuses the shared JWKS across requests", async () => {
+    const { sign, jwks } = await setupVerifier({ allowedDomains: ["acme.com"] });
+    let jwksCalls = 0;
+    const counting: JWTVerifyGetKey = async (protectedHeader, token) => {
+      jwksCalls += 1;
+      return jwks(protectedHeader, token);
+    };
+    const idToken = await sign({
+      sub: "gw-jwks",
+      email: "jwks@acme.com",
+      email_verified: true,
+      name: "Jwks",
+      hd: "acme.com",
+      nonce: "nonce-abc",
+    });
+    const fake = makeFakeDb();
+    const app = Fastify({ logger: false });
+    await app.register(cookie, { secret: "s".repeat(48) });
+    await authRoutes(app, {
+      webBaseUrl: "http://localhost:5173",
+      sessionSecret: "s".repeat(48),
+      tokenEncKey: Buffer.alloc(32, 1).toString("base64"),
+      secureCookies: false,
+      db: fake.db,
+      googleWorkspace: {
+        clientId: CLIENT,
+        clientSecret: "secret",
+        redirectUri: "http://localhost:3000/v1/auth/google-workspace/callback",
+        allowedDomains: ["acme.com"],
+        jwks: counting,
+        exchange: async () => ({ idToken, accessToken: "at", expiresIn: 3600 }),
+      },
+    });
+    for (let i = 0; i < 2; i++) {
+      const res = await app.inject({
+        method: "GET",
+        url: "/v1/auth/google-workspace/callback?code=c&state=st",
+        cookies: {
+          cadence_gw_oauth_state: "st",
+          cadence_gw_oauth_nonce: "nonce-abc",
+          cadence_gw_oauth_verifier: "verifier",
+        },
+      });
+      expect(res.statusCode).toBe(302);
+    }
+    expect(jwksCalls).toBe(2);
+    await app.close();
+  });
+});
+
+describe("JWKS instance reuse (source invariant)", () => {
+  it("creates Cloudflare and Google JWKS once at registration, not per request", () => {
+    const src = readFileSync(new URL("../src/routes/auth.ts", import.meta.url), "utf8");
+    expect(src).toMatch(/const cloudflareVerify = deps\.cloudflare/);
+    expect(src).toMatch(/const gwJwks = gw\.jwks \?\? makeGoogleWorkspaceJwks\(\)/);
+    const meBlock = src.slice(src.indexOf('app.get("/v1/auth/me"'));
+    expect(meBlock).not.toMatch(/makeCloudflareAccessVerifier/);
+    expect(meBlock).toMatch(/cloudflareVerify/);
+    const cb = src.slice(
+      src.indexOf('app.get("/v1/auth/google-workspace/callback"'),
+      src.indexOf("// ── Cloudflare Access"),
+    );
+    expect(cb).toMatch(/jwks: gwJwks/);
+    expect(cb).not.toMatch(/createRemoteJWKSet/);
   });
 });

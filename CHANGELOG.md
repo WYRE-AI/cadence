@@ -13,8 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Google Workspace OIDC, and Cloudflare Access can be enabled via env vars.
   `GET /v1/auth/providers` advertises configured providers to the SPA login screen.
   Google Workspace login uses Authorization Code + PKCE (`S256`), signed state/nonce
-  cookies, JWKS-verified ID tokens, and fail-closed `email_verified` checks; optional
-  `GOOGLE_AUTH_ALLOWED_DOMAINS` requires matching `hd` and email domain. Cloudflare
+  cookies, JWKS-verified ID tokens, and fail-closed `email_verified` checks.
+  `GOOGLE_AUTH_ALLOWED_DOMAINS` is required when Workspace login is enabled and
+  requires matching `hd` and email domain (consumer accounts without `hd` are rejected). Cloudflare
   Access verifies `Cf-Access-Jwt-Assertion` (or `CF_Authorization`) against the team
   JWKS and never trusts the plain email header. Entra ID behavior is unchanged.
   Google Calendar connect (`GOOGLE_CLIENT_*`) remains separate from Workspace login
@@ -26,6 +27,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   SPA fetches branding on boot, applies `--cadence-*` CSS variables, and exposes an
   Admin → Branding panel with live preview. Transactional emails use the resolved
   brand (HTML-escaped).
+
+### Security
+
+- Google Workspace OIDC fails closed without a domain allowlist; consumer accounts
+  lacking `hd` are rejected. Cloudflare Access logout no longer cancels the Access
+  logout redirect. Auth JWKS verifiers are reused (no per-request remote JWKS).
+  Hex colors are validated before CSS/email interpolation; Google ID tokens pin
+  RS256; OAuth state/nonce use timing-safe compares; mutating `/v1/admin/*` routes
+  reject cross-origin `Origin`/`Referer`.
 
 ### Changed
 

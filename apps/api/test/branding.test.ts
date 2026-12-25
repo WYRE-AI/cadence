@@ -185,6 +185,36 @@ describe("branding routes", () => {
     await app.close();
   });
 
+  it("rejects mutating branding from a foreign Origin (CSRF defense-in-depth)", async () => {
+    const app = await appWithBranding();
+    const session = await signSession({ userId }, SECRET);
+    const put = await app.inject({
+      method: "PUT",
+      url: "/v1/admin/branding",
+      cookies: { cadence_session: session },
+      headers: { origin: "https://evil.example" },
+      payload: { brandName: "Hijack" },
+    });
+    expect(put.statusCode).toBe(403);
+    expect(put.json()).toMatchObject({ error: "forbidden_origin" });
+    await app.close();
+  });
+
+  it("allows mutating branding from the configured web Origin", async () => {
+    const app = await appWithBranding();
+    const session = await signSession({ userId }, SECRET);
+    const put = await app.inject({
+      method: "PUT",
+      url: "/v1/admin/branding",
+      cookies: { cadence_session: session },
+      headers: { origin: "http://localhost:5173" },
+      payload: { brandName: "SameOrigin" },
+    });
+    expect(put.statusCode).toBe(200);
+    expect(put.json()).toMatchObject({ brandName: "SameOrigin" });
+    await app.close();
+  });
+
   it("rejects unsafe URLs and colors on PUT", async () => {
     const app = await appWithBranding();
     const session = await signSession({ userId }, SECRET);

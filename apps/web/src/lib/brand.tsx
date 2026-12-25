@@ -5,11 +5,20 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { normalizeHttpUrl, type ResolvedBranding } from "@cadence/shared";
+import { normalizeHttpUrl, BRAND_HEX_COLOR, type ResolvedBranding } from "@cadence/shared";
+
+const DEFAULT_PRIMARY = "#EDE947";
+const DEFAULT_ACCENT = "#00C9DB";
 
 /** Sanitize a Vite brand URL env: http(s) kept, empty kept, unsafe schemes → "". */
 export function sanitizeBrandUrl(value: string | undefined): string {
   return normalizeHttpUrl(value) ?? "";
+}
+
+/** Keep `#RRGGBB` colors; otherwise fall back so CSS/style injection is impossible. */
+export function sanitizeBrandColor(value: string | undefined, fallback: string): string {
+  const trimmed = (value ?? "").trim();
+  return BRAND_HEX_COLOR.test(trimmed) ? trimmed : fallback;
 }
 
 /** Build-time Vite defaults — used until `/v1/branding` loads (and as fallback). */
@@ -20,8 +29,8 @@ export function viteBrandDefaults(): ResolvedBranding {
     logoUrl: sanitizeBrandUrl(import.meta.env.VITE_BRAND_LOGO_URL),
     websiteUrl: sanitizeBrandUrl(import.meta.env.VITE_BRAND_WEBSITE_URL),
     supportEmail: import.meta.env.VITE_BRAND_SUPPORT_EMAIL || "cadence@example.com",
-    primaryColor: import.meta.env.VITE_BRAND_PRIMARY_COLOR || "#EDE947",
-    accentColor: import.meta.env.VITE_BRAND_ACCENT_COLOR || "#00C9DB",
+    primaryColor: sanitizeBrandColor(import.meta.env.VITE_BRAND_PRIMARY_COLOR, DEFAULT_PRIMARY),
+    accentColor: sanitizeBrandColor(import.meta.env.VITE_BRAND_ACCENT_COLOR, DEFAULT_ACCENT),
     footerText: import.meta.env.VITE_BRAND_FOOTER_TEXT || "",
     hasOverrides: false,
   };
@@ -62,8 +71,8 @@ export function BrandProvider({ children }: { children: ReactNode }) {
           logoUrl: sanitizeBrandUrl(data.logoUrl),
           websiteUrl: sanitizeBrandUrl(data.websiteUrl),
           supportEmail: data.supportEmail || viteBrandDefaults().supportEmail,
-          primaryColor: data.primaryColor || viteBrandDefaults().primaryColor,
-          accentColor: data.accentColor || viteBrandDefaults().accentColor,
+          primaryColor: sanitizeBrandColor(data.primaryColor, viteBrandDefaults().primaryColor),
+          accentColor: sanitizeBrandColor(data.accentColor, viteBrandDefaults().accentColor),
           footerText: data.footerText ?? "",
           hasOverrides: !!data.hasOverrides,
         };

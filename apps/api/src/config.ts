@@ -112,6 +112,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       `${base}/v1/auth/google-workspace/callback`;
   }
 
+  // Fail closed: Workspace login without a domain allowlist would let any
+  // personal @gmail.com account provision as staff (full admin access).
+  if (config.GOOGLE_AUTH_CLIENT_ID && config.GOOGLE_AUTH_CLIENT_SECRET) {
+    if (parseDomainAllowlist(config.GOOGLE_AUTH_ALLOWED_DOMAINS).length === 0) {
+      throw new Error(
+        "GOOGLE_AUTH_ALLOWED_DOMAINS is required when Google Workspace auth is enabled",
+      );
+    }
+  }
+
   return config;
 }
 

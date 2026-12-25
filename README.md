@@ -11,7 +11,7 @@ Staff admin login supports any combination of:
 | Provider | Env vars | Notes |
 | --- | --- | --- |
 | **Microsoft Entra ID** | `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_CLIENT_SECRET`, `ENTRA_REDIRECT_URI` | Single-tenant (`AzureADMyOrg`). Also connects M365 calendar at sign-in. |
-| **Google Workspace** | `GOOGLE_AUTH_CLIENT_ID`, `GOOGLE_AUTH_CLIENT_SECRET`, optional `GOOGLE_AUTH_REDIRECT_URI`, `GOOGLE_AUTH_ALLOWED_DOMAINS` | OIDC + PKCE. Completely separate from Google **Calendar** connect (`GOOGLE_CLIENT_*`). |
+| **Google Workspace** | `GOOGLE_AUTH_CLIENT_ID`, `GOOGLE_AUTH_CLIENT_SECRET`, **`GOOGLE_AUTH_ALLOWED_DOMAINS`** (required), optional `GOOGLE_AUTH_REDIRECT_URI` | OIDC + PKCE. Completely separate from Google **Calendar** connect (`GOOGLE_CLIENT_*`). Allowlist is fail-closed. |
 | **Cloudflare Access** | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, optional `CF_ACCESS_ALLOWED_DOMAINS` | Verifies the Access JWT (`Cf-Access-Jwt-Assertion` / `CF_Authorization`). Never trusts the plain email header. |
 
 `GET /v1/auth/providers` returns which providers are enabled so the login screen only shows configured options. There is no local username/password. Invitees booking via a public link never need an account.
@@ -26,7 +26,7 @@ Staff admin login supports any combination of:
 
 1. Create an OAuth client (Web) in Google Cloud Console with redirect `{PUBLIC_BASE_URL}/v1/auth/google-workspace/callback`.
 2. Enable the Google People API / OIDC scopes (`openid`, `profile`, `email`).
-3. Set `GOOGLE_AUTH_CLIENT_ID` / `GOOGLE_AUTH_CLIENT_SECRET`. Optionally restrict with `GOOGLE_AUTH_ALLOWED_DOMAINS=acme.com` (requires matching `hd` **and** email domain; rejects consumer `@gmail.com`).
+3. Set `GOOGLE_AUTH_CLIENT_ID` / `GOOGLE_AUTH_CLIENT_SECRET` **and** `GOOGLE_AUTH_ALLOWED_DOMAINS=acme.com` (required; matching `hd` **and** email domain; rejects consumer `@gmail.com` and accounts without `hd`). The API refuses to boot if Workspace login is enabled without an allowlist.
 
 ### Cloudflare Access setup
 
