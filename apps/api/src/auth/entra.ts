@@ -37,9 +37,14 @@ export function makeIdTokenVerifier(opts: IdTokenVerifierOptions) {
     const oid = payload.oid as string | undefined;
     if (!oid) throw new Error("id_token missing oid");
     const emailClaim = typeof payload.email === "string" ? payload.email.trim() : "";
+    const preferredUsername =
+      typeof payload.preferred_username === "string" ? payload.preferred_username : undefined;
+    const emailFallback = typeof payload.email === "string" ? payload.email : "";
     return {
       oid,
-      email: emailClaim || ((payload.preferred_username as string) ?? ""),
+      // Keep the base contact/calendar destination: preferred_username ?? email.
+      // A differing `email` claim must not silently redirect host mail or Graph.
+      email: preferredUsername ?? emailFallback,
       name: (payload.name as string) ?? "",
       emailClaimPresent: emailClaim.length > 0,
     };

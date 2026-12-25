@@ -349,7 +349,23 @@ export async function createBooking(
     await db.update(schema.bookings).set({ externalRefs: refs, meetingUrl }).where(eq(schema.bookings.id, result.id));
 
     // Send notifications (best-effort — do not throw on failure)
+    let queueWork: Promise<unknown> = Promise.resolve();
     try {
+      const nowMs = DateTime.fromISO(input.now).toMillis();
+      const startMs = DateTime.fromISO(input.start);
+      // Queue reminder/workflow work before any branding read so a slow DB
+      // refresh cannot leave a committed booking without queued jobs.
+      queueWork = Promise.all([
+        ...et.reminderOffsets
+          .filter((offset) => startMs.minus({ minutes: offset }).toMillis() > nowMs)
+          .map((offset) => notify.reminders.schedule(result.id, offset, startMs.minus({ minutes: offset }).toUTC().toISO()!)),
+        // Workflow steps schedule even when suppressBookingEmails — that flag only
+        // suppresses confirm/cancel emails; reminders already behave this way.
+        ...((et.workflows ?? []) as WorkflowStep[])
+          .filter((s) => startMs.plus({ minutes: s.offsetMin }).toMillis() > nowMs)
+          .map((s) => notify.reminders.scheduleWorkflow(result.id, s.id, startMs.plus({ minutes: s.offsetMin }).toUTC().toISO()!)),
+      ]);
+
       await refreshBrandBestEffort(notify, `[booking ${result.id}]`);
       const hostUsers = await Promise.all(match.hostIds.map((id) => loadUser(db, id)));
       const primaryHost = hostUsers[0] ?? { name: "Host", email: "" };
@@ -371,9 +387,6 @@ export async function createBooking(
         answers: answerRows,
       };
 
-      const nowMs = DateTime.fromISO(input.now).toMillis();
-      const startMs = DateTime.fromISO(input.start);
-
       const emailSends = notify.suppressBookingEmails
         ? []
         : [
@@ -383,19 +396,10 @@ export async function createBooking(
             ),
           ];
 
-      await Promise.all([
-        ...emailSends,
-        ...et.reminderOffsets
-          .filter((offset) => startMs.minus({ minutes: offset }).toMillis() > nowMs)
-          .map((offset) => notify.reminders.schedule(result.id, offset, startMs.minus({ minutes: offset }).toUTC().toISO()!)),
-        // Workflow steps schedule even when suppressBookingEmails — that flag only
-        // suppresses confirm/cancel emails; reminders already behave this way.
-        ...((et.workflows ?? []) as WorkflowStep[])
-          .filter((s) => startMs.plus({ minutes: s.offsetMin }).toMillis() > nowMs)
-          .map((s) => notify.reminders.scheduleWorkflow(result.id, s.id, startMs.plus({ minutes: s.offsetMin }).toUTC().toISO()!)),
-      ]);
+      await Promise.all([...emailSends, queueWork]);
     } catch (err) {
       console.error(`[booking ${result.id}] notification delivery failed (booking committed)`, err);
+      await queueWork.catch(() => {});
     }
 
     return { id: result.id, rescheduleToken, cancelToken, hostIds: match.hostIds };
@@ -428,6 +432,7 @@ export async function cancelBooking(
   });
 
   // Send cancel notifications (best-effort)
+  let cancelWork: Promise<unknown> = Promise.resolve();
   try {
     const [et, hostUser] = await Promise.all([
       db.query.eventTypes.findFirst({ where: eq(schema.eventTypes.id, booking.eventTypeId) }),
@@ -449,6 +454,9 @@ export async function cancelBooking(
       location: locationValue(et?.location),
     };
 
+    // Cancel queued work before any branding read so a slow refresh cannot
+    // leave reminders/workflows attached to a cancelled booking.
+    cancelWork = notify.reminders.cancelAll(booking.id);
     await refreshBrandBestEffort(notify, `[booking ${booking.id}]`);
     const cancelEmails = notify.suppressBookingEmails
       ? []
@@ -456,9 +464,10 @@ export async function cancelBooking(
           notify.email.send(toMessage(inviteeCancel(ri), booking.inviteeEmail)),
           host.email ? notify.email.send(toMessage(hostCancel(ri), host.email)) : Promise.resolve(),
         ];
-    await Promise.all([...cancelEmails, notify.reminders.cancelAll(booking.id)]);
+    await Promise.all([...cancelEmails, cancelWork]);
   } catch (err) {
     console.error(`[booking ${booking.id}] cancel notification failed`, err);
+    await cancelWork.catch(() => {});
   }
 }
 

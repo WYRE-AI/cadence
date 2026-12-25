@@ -36,7 +36,7 @@ describe("makeIdTokenVerifier", () => {
     });
   });
 
-  it("prefers the email claim when present and marks it linkable", async () => {
+  it("keeps preferred_username as the contact email when both claims are present", async () => {
     const { verify, sign } = await setup();
     const token = await sign({
       oid: "user-oid-2",
@@ -46,7 +46,7 @@ describe("makeIdTokenVerifier", () => {
       name: "Alice",
     });
     await expect(verify(token)).resolves.toMatchObject({
-      email: "mailbox@example.com",
+      email: "upn@example.com",
       emailClaimPresent: true,
     });
   });

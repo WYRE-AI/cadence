@@ -45,6 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   disables Entra staff login while keeping Graph refresh credentials. After
   logout (including legacy sessions with no `authProvider`), Cloudflare
   `/v1/auth/me` auto-exchange is skipped until the next explicit sign-in.
+  Entra contact and Graph destinations keep `preferred_username` ahead of the
+  mutable `email` claim. Known-subject sign-in survives a legacy case-variant
+  email collision. Reminder and workflow queue work starts before branding
+  refresh.
 
 ### Changed
 

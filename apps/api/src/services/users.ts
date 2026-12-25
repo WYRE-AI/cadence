@@ -94,6 +94,50 @@ function hasAnyProviderIdentity(user: typeof schema.users.$inferSelect): boolean
   return !!(user.entraOid || user.googleSub || user.cloudflareSub);
 }
 
+function errorText(err: unknown): string {
+  if (err instanceof Error) {
+    const cause = "cause" in err ? errorText(err.cause) : "";
+    return `${err.message} ${cause}`;
+  }
+  return typeof err === "string" ? err : "";
+}
+
+function isEmailUniqueViolation(err: unknown): boolean {
+  return /users_email_unique|duplicate key/i.test(errorText(err));
+}
+
+/**
+ * Refresh profile for a known subject. Email is normalized only when no other
+ * row already holds that exact value. A legacy case-variant collision must not
+ * block sign-in: keep the stored email and still update the name. Never merge
+ * hosts by email.
+ */
+async function refreshKnownSubject(
+  db: Db,
+  user: typeof schema.users.$inferSelect,
+  email: string,
+  name: string,
+): Promise<string> {
+  const holders = await db.query.users.findMany({
+    where: eq(schema.users.email, email),
+  });
+  const collides = holders.some((row) => row.id !== user.id);
+  const nextEmail = collides ? user.email : email;
+  try {
+    await db
+      .update(schema.users)
+      .set({ email: nextEmail, name })
+      .where(eq(schema.users.id, user.id));
+  } catch (err) {
+    if (!isEmailUniqueViolation(err) || nextEmail === user.email) throw err;
+    await db
+      .update(schema.users)
+      .set({ name })
+      .where(eq(schema.users.id, user.id));
+  }
+  return user.id;
+}
+
 /**
  * Find-or-create a staff user for an authenticated IdP identity.
  *
@@ -116,11 +160,7 @@ export async function provisionUser(db: Db, identity: ProvisionIdentity): Promis
     where: eq(subjectColumn(identity.provider), identity.subject),
   });
   if (bySubject) {
-    await db
-      .update(schema.users)
-      .set({ email, name: identity.name })
-      .where(eq(schema.users.id, bySubject.id));
-    return bySubject.id;
+    return refreshKnownSubject(db, bySubject, email, identity.name);
   }
 
   const matches = await db.query.users.findMany({
@@ -135,6 +175,11 @@ export async function provisionUser(db: Db, identity: ProvisionIdentity): Promis
       throw new Error("cannot link provider without an authoritative verified email");
     }
     const existingSub = readSubject(byEmail, identity.provider);
+    // Concurrent first sign-in: the other request may have inserted this same
+    // subject after our subject lookup. Treat that as known-subject sign-in.
+    if (existingSub === identity.subject) {
+      return refreshKnownSubject(db, byEmail, email, identity.name);
+    }
     if (existingSub && existingSub !== identity.subject) {
       throw new Error(SUBJECT_CONFLICT);
     }

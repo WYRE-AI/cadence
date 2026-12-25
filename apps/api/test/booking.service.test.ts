@@ -252,6 +252,55 @@ describe("booking notifications", () => {
     expect(email.sent.length).toBeGreaterThanOrEqual(1); // invitee + host cancel
   });
 
+  it("schedules reminders before a slow branding refresh resolves", async () => {
+    const email = new FakeEmailSender();
+    const reminders = new MemoryReminderScheduler();
+    const provider = new FakeProvider();
+    const resolve = async () => ({ provider, externalId: "h@example.com", accessToken: "t" });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const notify = {
+      email,
+      reminders,
+      publicBaseUrl: "https://cadence.example.com",
+      refreshBrand: () => gate,
+    };
+    const pending = createBooking(db, new MemorySlotHolder(), resolve, {
+      ...baseInput,
+      eventTypeId,
+      inviteeEmail: "brand-slow@example.com",
+      start: "2026-07-13T09:00:00.000Z",
+      end: "2026-07-13T09:30:00.000Z",
+    }, notify);
+    const deadline = Date.now() + 2000;
+    while (reminders.scheduled.length === 0 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(reminders.scheduled.length).toBeGreaterThan(0);
+    release();
+    const res = await pending;
+    expect(res.id).toBeTruthy();
+    expect(reminders.scheduled.some((s) => s.bookingId === res.id)).toBe(true);
+
+    let cancelRelease!: () => void;
+    const cancelGate = new Promise<void>((r) => {
+      cancelRelease = r;
+    });
+    const cancelPending = cancelBooking(db, resolve, res.cancelToken, {
+      ...notify,
+      refreshBrand: () => cancelGate,
+    });
+    const cancelDeadline = Date.now() + 2000;
+    while (!reminders.cancelled.includes(res.id) && Date.now() < cancelDeadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(reminders.cancelled).toContain(res.id);
+    cancelRelease();
+    await cancelPending;
+  });
+
   it("still schedules reminders when branding refresh fails", async () => {
     const email = new FakeEmailSender();
     const reminders = new MemoryReminderScheduler();
