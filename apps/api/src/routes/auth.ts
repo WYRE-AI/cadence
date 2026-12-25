@@ -296,6 +296,8 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
           name: claims.name,
           emailVerified: true, // verifier requires email_verified === true
           // Workspace hd + allowlist makes Google authoritative for this mailbox.
+          // provisionUser still refuses to attach Google onto a row that already
+          // has Entra or Cloudflare identity.
           allowEmailLink: typeof claims.hd === "string" && claims.hd.length > 0,
         });
 
@@ -336,6 +338,8 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
           email: claims.email,
           name: claims.name,
           emailVerified: true, // Access JWT is the verified identity
+          // Access JWT email is verified; provisionUser still refuses to attach
+          // Cloudflare onto a row that already has Entra or Google identity.
           allowEmailLink: true,
         });
         await mintSession(reply, deps, userId, "cloudflare");
@@ -377,9 +381,9 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
         logoutUrl: cloudflareLogoutUrl(deps.cloudflare.teamDomain),
       });
     }
-    // Mixed-provider: Access JWT may still be present after an Entra/Google
-    // logout. Skip /me auto-exchange until the user signs in again.
-    if (deps.cloudflare && authProvider && authProvider !== "cloudflare") {
+    // Mixed-provider: Access JWT may still be present after logout. Legacy
+    // sessions have no authProvider. Skip /me auto-exchange until explicit login.
+    if (deps.cloudflare && authProvider !== "cloudflare") {
       reply.setCookie(NO_AUTO_CF_COOKIE, "1", cookieOpts(deps.secureCookies));
     }
     return reply.code(204).send();
@@ -405,6 +409,8 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
               email: claims.email,
               name: claims.name,
               emailVerified: true,
+              // Access JWT email is verified; provisionUser still refuses to attach
+              // Cloudflare onto a row that already has Entra or Google identity.
               allowEmailLink: true,
             });
             await mintSession(reply, deps, userId, "cloudflare");

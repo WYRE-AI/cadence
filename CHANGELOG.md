@@ -36,14 +36,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Hex colors are validated before CSS/email interpolation; Google ID tokens pin
   RS256; OAuth state/nonce use timing-safe compares; mutating `/v1/admin/*` routes
   reject cross-origin `Origin`/`Referer`.
-- Account linking requires an authoritative verified email (Google Workspace
-  `hd` or Cloudflare Access JWT). Entra matches existing hosts by `oid` only.
-  Email lookup is case-insensitive; provider-link writes are conditional on the
-  stored subject. Email branding is re-read from the database before send so
-  other replicas pick up admin changes. Email CTA/accent text falls back when
-  contrast is low. Branding refresh failures no longer skip reminder schedule
-  or cancel. `ENTRA_AUTH_ENABLED=false` disables Entra staff login while keeping
-  Graph refresh credentials. After an Entra or Google logout, Cloudflare
+- Account matching is by provider subject only. Google, Cloudflare, and Entra
+  sign-in never auto-link onto an existing host row by email. Email lookup is
+  case-insensitive so mixed-case collisions fail closed. Email branding is
+  re-read from the database before send so other replicas pick up admin changes.
+  Email CTA/accent text falls back when contrast is low. Branding refresh
+  failures no longer skip reminder schedule or cancel. `ENTRA_AUTH_ENABLED=false`
+  disables Entra staff login while keeping Graph refresh credentials. After
+  logout (including legacy sessions with no `authProvider`), Cloudflare
   `/v1/auth/me` auto-exchange is skipped until the next explicit sign-in.
 
 ### Changed

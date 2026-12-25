@@ -15,23 +15,24 @@ afterAll(async () => {
 });
 
 describe("provisionUser", () => {
-  it("matches legacy mixed-case emails instead of inserting a second user", async () => {
-    const [legacy] = await tdb.sql<{ id: string }[]>`
+  it("rejects Google sign-in against a mixed-case Entra email instead of inserting a second user", async () => {
+    await tdb.sql`
       INSERT INTO users (entra_oid, email, name, slug)
-      VALUES ('oid-legacy', 'Alice@Example.com', 'Alice', 'alice-legacy')
-      RETURNING id`;
-    const id = await provisionUser(db, {
-      provider: "google",
-      subject: "g-legacy",
-      email: "alice@example.com",
-      name: "Alice",
-      emailVerified: true,
-      allowEmailLink: true,
-    });
-    expect(id).toBe(legacy!.id);
-    const rows = await tdb.sql<{ google_sub: string; email: string }[]>`
-      SELECT google_sub, email FROM users WHERE id = ${legacy!.id}`;
-    expect(rows[0]).toMatchObject({ google_sub: "g-legacy", email: "alice@example.com" });
+      VALUES ('oid-legacy', 'Alice@Example.com', 'Alice', 'alice-legacy')`;
+    await expect(
+      provisionUser(db, {
+        provider: "google",
+        subject: "g-legacy",
+        email: "alice@example.com",
+        name: "Alice",
+        emailVerified: true,
+        allowEmailLink: true,
+      }),
+    ).rejects.toThrow(/existing account by email/);
+    const rows = await tdb.sql<{ google_sub: string | null; entra_oid: string }[]>`
+      SELECT google_sub, entra_oid FROM users WHERE entra_oid = 'oid-legacy'`;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ google_sub: null, entra_oid: "oid-legacy" });
   });
 
   it("does not link Entra onto an existing email when allowEmailLink is false", async () => {
@@ -53,20 +54,61 @@ describe("provisionUser", () => {
     expect(rows[0]!.entra_oid).toBeNull();
   });
 
-  it("links Google onto an existing Entra user when allowEmailLink is true", async () => {
-    const [row] = await tdb.sql<{ id: string }[]>`
+  it("does not link Google onto an existing Entra user by email", async () => {
+    await tdb.sql`
       INSERT INTO users (entra_oid, email, name, slug)
-      VALUES ('oid-link', 'link@example.com', 'Link', 'link-user')
-      RETURNING id`;
-    const id = await provisionUser(db, {
-      provider: "google",
-      subject: "g-link",
-      email: "link@example.com",
-      name: "Link",
-      emailVerified: true,
-      allowEmailLink: true,
-    });
-    expect(id).toBe(row!.id);
+      VALUES ('oid-link', 'link@example.com', 'Link', 'link-user')`;
+    await expect(
+      provisionUser(db, {
+        provider: "google",
+        subject: "g-link",
+        email: "link@example.com",
+        name: "Link",
+        emailVerified: true,
+        allowEmailLink: true,
+      }),
+    ).rejects.toThrow(/existing account by email/);
+    const rows = await tdb.sql<{ google_sub: string | null; entra_oid: string }[]>`
+      SELECT google_sub, entra_oid FROM users WHERE email = 'link@example.com'`;
+    expect(rows[0]).toMatchObject({ google_sub: null, entra_oid: "oid-link" });
+  });
+
+  it("does not link Cloudflare onto an existing Entra user by email", async () => {
+    await tdb.sql`
+      INSERT INTO users (entra_oid, email, name, slug)
+      VALUES ('oid-cf-link', 'cf-link@example.com', 'CF Link', 'cf-link-user')`;
+    await expect(
+      provisionUser(db, {
+        provider: "cloudflare",
+        subject: "cf-link",
+        email: "cf-link@example.com",
+        name: "CF Link",
+        emailVerified: true,
+        allowEmailLink: true,
+      }),
+    ).rejects.toThrow(/existing account by email/);
+    const rows = await tdb.sql<{ cloudflare_sub: string | null; entra_oid: string }[]>`
+      SELECT cloudflare_sub, entra_oid FROM users WHERE email = 'cf-link@example.com'`;
+    expect(rows[0]).toMatchObject({ cloudflare_sub: null, entra_oid: "oid-cf-link" });
+  });
+
+  it("does not link Google onto an existing Cloudflare user by email", async () => {
+    await tdb.sql`
+      INSERT INTO users (cloudflare_sub, email, name, slug)
+      VALUES ('cf-only-link', 'cf-only@example.com', 'CF Only', 'cf-only-user')`;
+    await expect(
+      provisionUser(db, {
+        provider: "google",
+        subject: "g-on-cf",
+        email: "cf-only@example.com",
+        name: "CF Only",
+        emailVerified: true,
+        allowEmailLink: true,
+      }),
+    ).rejects.toThrow(/existing account by email/);
+    const rows = await tdb.sql<{ google_sub: string | null; cloudflare_sub: string }[]>`
+      SELECT google_sub, cloudflare_sub FROM users WHERE email = 'cf-only@example.com'`;
+    expect(rows[0]).toMatchObject({ google_sub: null, cloudflare_sub: "cf-only-link" });
   });
 
   it("rejects a conflicting subject already stored for the provider", async () => {

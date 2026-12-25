@@ -449,7 +449,80 @@ describe("cloudflare auth routes", () => {
     });
     expect(login.statusCode).toBe(302);
     const cleared = login.cookies.find((c) => c.name === "cadence_no_auto_cf");
-    expect(cleared?.value === "" || cleared?.value == null || Number(cleared?.maxAge) === 0).toBe(true);
+    expect(cleared).toBeDefined();
+    expect(cleared!.value === "" || Number(cleared!.maxAge) === 0).toBe(true);
+    await app.close();
+  });
+
+  it("sets cadence_no_auto_cf on logout of a legacy session with no authProvider", async () => {
+    const { sign, jwks } = await setup();
+    const token = await sign({ sub: "cf-legacy", email: "legacy@acme.com", name: "Legacy" });
+    const fake = makeFakeDb();
+    const app = Fastify({ logger: false });
+    await app.register(cookie, { secret: "s".repeat(48) });
+    await authRoutes(app, {
+      webBaseUrl: "http://localhost:5173",
+      sessionSecret: "s".repeat(48),
+      tokenEncKey: Buffer.alloc(32, 1).toString("base64"),
+      secureCookies: false,
+      db: fake.db,
+      cloudflare: { teamDomain: TEAM, aud: AUD, allowedDomains: ["acme.com"], jwks },
+    });
+    const legacySession = await signSession({ userId: "user-legacy" }, "s".repeat(48));
+    const logout = await app.inject({
+      method: "POST",
+      url: "/v1/auth/logout",
+      cookies: { cadence_session: legacySession },
+    });
+    expect(logout.statusCode).toBe(204);
+    const skip = logout.cookies.find((c) => c.name === "cadence_no_auto_cf");
+    expect(skip).toBeDefined();
+    expect(skip?.value).toBe("1");
+
+    const me = await app.inject({
+      method: "GET",
+      url: "/v1/auth/me",
+      headers: { "cf-access-jwt-assertion": token },
+      cookies: { cadence_no_auto_cf: "1" },
+    });
+    expect(me.statusCode).toBe(401);
+    expect(fake.users).toHaveLength(0);
+    await app.close();
+  });
+
+  it("does not link a Cloudflare login onto an existing Entra host by email", async () => {
+    const { sign, jwks } = await setup();
+    const token = await sign({ sub: "cf-takeover", email: "entra-host@acme.com", name: "Host" });
+    const fake = makeFakeDb();
+    fake.users.push({
+      id: "user-entra",
+      entraOid: "oid-host",
+      googleSub: null,
+      cloudflareSub: null,
+      email: "entra-host@acme.com",
+      name: "Host",
+      slug: "entra-host",
+      timezone: "UTC",
+    });
+    const app = Fastify({ logger: false });
+    await app.register(cookie, { secret: "s".repeat(48) });
+    await authRoutes(app, {
+      webBaseUrl: "http://localhost:5173",
+      sessionSecret: "s".repeat(48),
+      tokenEncKey: Buffer.alloc(32, 1).toString("base64"),
+      secureCookies: false,
+      db: fake.db,
+      cloudflare: { teamDomain: TEAM, aud: AUD, allowedDomains: ["acme.com"], jwks },
+    });
+    const res = await app.inject({
+      method: "GET",
+      url: "/v1/auth/cloudflare/login",
+      headers: { "cf-access-jwt-assertion": token },
+    });
+    expect(res.statusCode).toBe(401);
+    expect(fake.users).toHaveLength(1);
+    expect(fake.users[0]).toMatchObject({ entraOid: "oid-host", cloudflareSub: null });
+    expect(res.cookies.some((c) => c.name === "cadence_session")).toBe(false);
     await app.close();
   });
 });

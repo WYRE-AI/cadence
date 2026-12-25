@@ -15,12 +15,10 @@ export interface ProvisionIdentity {
    */
   emailVerified: boolean;
   /**
-   * When true, a *new* subject may be linked onto an existing row that shares
-   * this email. Requires the IdP to be authoritative for current mailbox
-   * ownership:
-   * - Google Workspace: `email_verified` plus matching `hd`
-   * - Cloudflare Access: email from the verified Access JWT
-   * - Entra: never (match existing hosts by oid only)
+   * When true, the caller asserts the IdP is authoritative for this mailbox.
+   * Cross-provider email auto-linking is still refused: a row that already
+   * carries any provider identity is never bound to a second provider by
+   * email. Entra never sets this flag (match existing hosts by oid only).
    * Known-subject sign-in does not use this flag.
    */
   allowEmailLink: boolean;
@@ -90,20 +88,24 @@ function readSubject(
 }
 
 const SUBJECT_CONFLICT = "identity subject conflict for existing email";
+const EMAIL_LINK_REFUSED = "cannot link provider onto an existing account by email";
+
+function hasAnyProviderIdentity(user: typeof schema.users.$inferSelect): boolean {
+  return !!(user.entraOid || user.googleSub || user.cloudflareSub);
+}
 
 /**
  * Find-or-create a staff user for an authenticated IdP identity.
  *
  * Match order:
  * 1. Provider subject column (entra_oid / google_sub / cloudflare_sub)
- * 2. Authoritative verified email (link provider subject onto the existing row)
- * 3. Insert a new user
+ * 2. Insert a new user when the email is unused
  *
- * Unverified emails never match by email (hijack prevention). If a verified
+ * Email is never used to attach a second provider onto an existing host row
+ * (Entra ↔ Google ↔ Cloudflare). Unverified emails never match. If a verified
  * email belongs to a row that already has a *different* subject for this
  * provider, reject rather than overwrite. Email lookup is case-insensitive so
- * legacy mixed-case rows still match. The link write is conditional on the
- * stored subject still being NULL or equal to this identity.
+ * a mixed-case collision fails closed instead of inserting a duplicate.
  */
 export async function provisionUser(db: Db, identity: ProvisionIdentity): Promise<string> {
   const email = identity.email.trim().toLowerCase();
@@ -135,6 +137,11 @@ export async function provisionUser(db: Db, identity: ProvisionIdentity): Promis
     const existingSub = readSubject(byEmail, identity.provider);
     if (existingSub && existingSub !== identity.subject) {
       throw new Error(SUBJECT_CONFLICT);
+    }
+    // Fail closed: never bind Google/Cloudflare/Entra credentials onto a row
+    // that already has another provider identity via a mutable email match.
+    if (hasAnyProviderIdentity(byEmail)) {
+      throw new Error(EMAIL_LINK_REFUSED);
     }
     const subCol = subjectColumn(identity.provider);
     const updated = await db

@@ -16,7 +16,7 @@ Staff admin login supports any combination of:
 
 `GET /v1/auth/providers` returns which providers are enabled so the login screen only shows configured options. There is no local username/password. Invitees booking via a public link never need an account.
 
-Account matching is by provider subject first. A new subject is linked onto an existing host only when the IdP is authoritative for the current mailbox: Google Workspace (`email_verified` + matching `hd`) or Cloudflare Access (verified Access JWT email). Entra matches existing hosts by `oid` only and does not link by email (`email` / `preferred_username` are not proof of mailbox ownership). Keep `ENTRA_*` set if Microsoft 365 calendar connections must keep refreshing after staff sign-in moves to another provider. Set `ENTRA_AUTH_ENABLED=false` to turn off Entra staff login while leaving those Graph credentials in place.
+Account matching is by provider subject only. A Google, Cloudflare, or Entra sign-in never auto-links onto an existing host row by email, including rows created by another provider. Email collisions fail closed so one IdP cannot take over another host account. Keep `ENTRA_*` set if Microsoft 365 calendar connections must keep refreshing after staff sign-in moves to another provider. Set `ENTRA_AUTH_ENABLED=false` to turn off Entra staff login while leaving those Graph credentials in place.
 
 ### Entra ID setup
 

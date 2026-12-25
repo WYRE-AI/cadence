@@ -428,6 +428,60 @@ describe("google workspace auth routes", () => {
     await app.close();
   });
 
+  it("does not link a Google login onto an existing Entra host by email", async () => {
+    const { sign, jwks } = await setupVerifier({ allowedDomains: ["acme.com"] });
+    const idToken = await sign({
+      sub: "gw-takeover",
+      email: "entra-host@acme.com",
+      email_verified: true,
+      name: "Host",
+      hd: "acme.com",
+      nonce: "nonce-abc",
+    });
+    const fake = makeFakeDb();
+    fake.users.push({
+      id: "user-entra",
+      entraOid: "oid-host",
+      googleSub: null,
+      cloudflareSub: null,
+      email: "entra-host@acme.com",
+      name: "Host",
+      slug: "entra-host",
+      timezone: "UTC",
+    });
+    const app = Fastify({ logger: false });
+    await app.register(cookie, { secret: "s".repeat(48) });
+    await authRoutes(app, {
+      webBaseUrl: "http://localhost:5173",
+      sessionSecret: "s".repeat(48),
+      tokenEncKey: Buffer.alloc(32, 1).toString("base64"),
+      secureCookies: false,
+      db: fake.db,
+      googleWorkspace: {
+        clientId: CLIENT,
+        clientSecret: "secret",
+        redirectUri: "http://localhost:3000/v1/auth/google-workspace/callback",
+        allowedDomains: ["acme.com"],
+        jwks,
+        exchange: async () => ({ idToken, accessToken: "at", expiresIn: 3600 }),
+      },
+    });
+    const res = await app.inject({
+      method: "GET",
+      url: "/v1/auth/google-workspace/callback?code=c&state=st",
+      cookies: {
+        cadence_gw_oauth_state: "st",
+        cadence_gw_oauth_nonce: "nonce-abc",
+        cadence_gw_oauth_verifier: "verifier",
+      },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(fake.users).toHaveLength(1);
+    expect(fake.users[0]).toMatchObject({ entraOid: "oid-host", googleSub: null });
+    expect(res.cookies.some((c) => c.name === "cadence_session")).toBe(false);
+    await app.close();
+  });
+
   it("GET /v1/auth/providers lists google when configured", async () => {
     const fake = makeFakeDb();
     const app = Fastify({ logger: false });
