@@ -426,11 +426,17 @@ describe("booking notifications", () => {
     const gate = new Promise<void>((resolveGate) => {
       release = resolveGate;
     });
+    let confirmationSentBeforeRefresh = false;
     const notify = {
       email,
       reminders,
       publicBaseUrl: "https://cadence.example.com",
-      refreshBrand: () => gate,
+      refreshBrand: () => {
+        confirmationSentBeforeRefresh = email.sent.some(
+          (m) => m.to === "confirm-before-brand@example.com",
+        );
+        return gate;
+      },
     };
     const pending = createBooking(db, new MemorySlotHolder(), resolve, {
       ...baseInput,
@@ -444,9 +450,9 @@ describe("booking notifications", () => {
     while (Date.now() < deadline && email.sent.length === 0) {
       await new Promise((r) => setTimeout(r, 25));
     }
-    expect(email.sent.some((m) => m.to === "confirm-before-brand@example.com")).toBe(true);
     release();
     await pending;
+    expect(confirmationSentBeforeRefresh).toBe(true);
   });
 
   it("handles a queue rejection that settles before branding refresh resolves", async () => {
