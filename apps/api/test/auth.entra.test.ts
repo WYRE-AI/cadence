@@ -326,11 +326,12 @@ describe("auth callback slug generation", () => {
     await app.close();
   });
 
-  it("keeps the stored calendar target when another host holds the new contact email", async () => {
+  it("does not pair fresh calendar tokens with a stale email after a contact collision", async () => {
     const fake = makeFakeDb();
     const { app, login } = await makeAuthApp(fake.db);
     const first = await login({ oid: "oid-bob", email: "bob@example.com", name: "Bob", emailClaimPresent: true });
     expect(first.statusCode).toBe(302);
+    const tokensBefore = fake.calendarAccounts[0]?.tokensEncrypted;
     fake.users.push({
       id: "user-other",
       entraOid: "oid-other",
@@ -349,6 +350,7 @@ describe("auth callback slug generation", () => {
     expect(fake.calendarAccounts[0]).toMatchObject({
       userId: fake.users.find((u) => u.entraOid === "oid-bob")?.id,
       externalId: "bob@example.com",
+      tokensEncrypted: tokensBefore,
     });
     await app.close();
   });

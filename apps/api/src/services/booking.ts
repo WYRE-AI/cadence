@@ -386,7 +386,6 @@ export async function createBooking(
         console.error(`[booking ${result.id}] reminder scheduling failed (booking committed)`, err);
       });
 
-      await refreshBrandBestEffort(notify, `[booking ${result.id}]`);
       const hostUsers = await Promise.all(match.hostIds.map((id) => loadUser(db, id)));
       const primaryHost = hostUsers[0] ?? { name: "Host", email: "" };
       const location = locationValue(et.location);
@@ -416,7 +415,12 @@ export async function createBooking(
             ),
           ];
 
+      // Render and send with the branding already loaded in this process. A
+      // branding refresh must not sit in front of the confirmation: a crash
+      // during that wait would leave a confirmed booking whose retry returns
+      // the existing row without sending mail.
       await Promise.all([...emailSends, queueWork]);
+      await refreshBrandBestEffort(notify, `[booking ${result.id}]`);
     } catch (err) {
       console.error(`[booking ${result.id}] notification delivery failed (booking committed)`, err);
       await queueWork.catch(() => {});

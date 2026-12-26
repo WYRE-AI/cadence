@@ -314,6 +314,44 @@ describe("finalizePoll", () => {
       SELECT status, booking_id FROM polls WHERE id = ${poll.id}`;
     expect(row).toMatchObject({ status: "finalized", booking_id: bookingId });
   });
+
+  it("does not cancel a booking another poll already attached", async () => {
+    const poll = await newPoll("Loser");
+    const other = await newPoll("Winner");
+    const opt = poll.options[0]!;
+    await tdb.sql`
+      INSERT INTO poll_votes (poll_id,option_id,voter_name,voter_email,response)
+      VALUES (${poll.id},${opt.id},'Yay','yay-other-poll@example.com','yes')`;
+    const bookingId = await insertBookingRow("2026-07-11T09:00:00Z", "2026-07-11T09:30:00Z");
+    const cancelled: string[] = [];
+    const createBookingFn = async () => {
+      await cancelPoll(db, hostId, poll.id);
+      await tdb.sql`
+        UPDATE polls
+        SET status = 'finalized', winning_option_id = ${other.options[0]!.id}, booking_id = ${bookingId}
+        WHERE id = ${other.id}`;
+      return bookingResult(bookingId);
+    };
+    await expect(
+      finalizePoll(
+        db,
+        createBookingFn,
+        hostId,
+        poll.id,
+        opt.id,
+        "2026-06-10T00:00:00.000Z",
+        async (token) => {
+          cancelled.push(token);
+        },
+      ),
+    ).rejects.toBeInstanceOf(PollClosedError);
+    expect(cancelled).toEqual([]);
+    const [booking] = await tdb.sql<{ status: string }[]>`SELECT status FROM bookings WHERE id = ${bookingId}`;
+    expect(booking?.status).toBe("confirmed");
+    const [winner] = await tdb.sql<{ booking_id: string | null }[]>`
+      SELECT booking_id FROM polls WHERE id = ${other.id}`;
+    expect(winner?.booking_id).toBe(bookingId);
+  });
 });
 
 describe("cancelPoll", () => {

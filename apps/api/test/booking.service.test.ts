@@ -252,11 +252,13 @@ describe("rescheduleBooking atomicity", () => {
     const deadline = Date.now() + 8_000;
     let status = "confirmed";
     while (Date.now() < deadline) {
+      const refreshBeforeQuery = refreshStarted;
       const rows = await tdb.sql<{ status: string }[]>`SELECT status FROM bookings WHERE id = ${orig.id}`;
       status = rows[0]!.status;
       // A branding wait between create and cancel would start the refresh
-      // while the original booking is still confirmed.
-      expect(refreshStarted && status !== "cancelled").toBe(false);
+      // while the original booking is still confirmed. Compare the flag from
+      // before the query so a cancel that commits during the query cannot fail this.
+      expect(refreshBeforeQuery && status !== "cancelled").toBe(false);
       if (status === "cancelled") break;
       await new Promise((r) => setTimeout(r, 25));
     }
@@ -413,6 +415,38 @@ describe("booking notifications", () => {
     expect(res.id).toBeTruthy();
     expect(Date.now() - started).toBeLessThan(5_000);
     expect(reminders.scheduled.some((s) => s.bookingId === res.id)).toBe(true);
+  });
+
+  it("sends confirmation mail before a hung branding refresh finishes", async () => {
+    const email = new FakeEmailSender();
+    const reminders = new MemoryReminderScheduler();
+    const provider = new FakeProvider();
+    const resolve = async () => ({ provider, externalId: "h@example.com", accessToken: "t" });
+    let release!: () => void;
+    const gate = new Promise<void>((resolveGate) => {
+      release = resolveGate;
+    });
+    const notify = {
+      email,
+      reminders,
+      publicBaseUrl: "https://cadence.example.com",
+      refreshBrand: () => gate,
+    };
+    const pending = createBooking(db, new MemorySlotHolder(), resolve, {
+      ...baseInput,
+      eventTypeId,
+      inviteeEmail: "confirm-before-brand@example.com",
+      start: "2026-09-07T09:00:00.000Z",
+      end: "2026-09-07T09:30:00.000Z",
+    }, notify);
+
+    const deadline = Date.now() + 4_000;
+    while (Date.now() < deadline && email.sent.length === 0) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(email.sent.some((m) => m.to === "confirm-before-brand@example.com")).toBe(true);
+    release();
+    await pending;
   });
 
   it("handles a queue rejection that settles before branding refresh resolves", async () => {

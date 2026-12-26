@@ -57,10 +57,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when they regain focus, clearing a previous logo, favicon, and website link
   when those values reset to empty.
   Poll unwind cancels only a booking that finalize created, and never a reused
-  booking or one another finalizer already attached. Calendar deletion failures
+  booking or one another poll already attached. Calendar deletion failures
   no longer leave a booking confirmed with live reminders. API startup applies
-  env branding and bounds the database read. Entra calendar tokens stay paired
-  with the address that login settled on.
+  env branding and bounds the database read. Confirmation mail is sent before
+  the post-booking branding refresh. When an Entra contact email collides,
+  sign-in keeps the stored profile and does not replace the Microsoft 365
+  connection with fresh tokens aimed at that stale address.
 
 ### Changed
 

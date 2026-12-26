@@ -197,26 +197,28 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
           allowEmailLink: false,
         });
         const userId = provisioned.id;
-        // Use the address this login settled on. A later re-read can observe a
-        // concurrent callback's host update and pair these tokens with that address.
-        const calendarTarget = provisioned.email;
-
-        const expiresAt = Date.now() + tokens.expiresIn * 1000;
-        const enc = encryptToken(
-          JSON.stringify({
-            refreshToken: tokens.refreshToken,
-            accessToken: tokens.accessToken,
-            expiresAt,
-          }),
-          deps.tokenEncKey,
-        );
-        await deps.db
-          .insert(schema.calendarAccounts)
-          .values({ userId, provider: "m365", externalId: calendarTarget, tokensEncrypted: enc })
-          .onConflictDoUpdate({
-            target: [schema.calendarAccounts.userId, schema.calendarAccounts.provider],
-            set: { tokensEncrypted: enc, externalId: calendarTarget },
-          });
+        // Pair these tokens with the mailbox this login presented. If the profile
+        // email could not be updated, the stored address is stale — do not write
+        // the fresh grant against it, and do not retarget Graph at a colliding address.
+        const mailbox = claims.email.trim().toLowerCase();
+        if (provisioned.email === mailbox) {
+          const expiresAt = Date.now() + tokens.expiresIn * 1000;
+          const enc = encryptToken(
+            JSON.stringify({
+              refreshToken: tokens.refreshToken,
+              accessToken: tokens.accessToken,
+              expiresAt,
+            }),
+            deps.tokenEncKey,
+          );
+          await deps.db
+            .insert(schema.calendarAccounts)
+            .values({ userId, provider: "m365", externalId: mailbox, tokensEncrypted: enc })
+            .onConflictDoUpdate({
+              target: [schema.calendarAccounts.userId, schema.calendarAccounts.provider],
+              set: { tokensEncrypted: enc, externalId: mailbox },
+            });
+        }
 
         await mintSession(reply, deps, userId, "entra");
         reply.clearCookie(STATE_COOKIE, { path: "/" });
