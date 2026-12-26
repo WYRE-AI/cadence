@@ -7,6 +7,20 @@ import {
   BRAND_REFRESH_FALLBACK_SLACK_MS,
 } from "../src/services/brand-refresh.js";
 
+function errorText(err: unknown): string {
+  if (err instanceof Error) {
+    const code = "code" in err ? String((err as { code?: unknown }).code ?? "") : "";
+    const cause = "cause" in err ? errorText((err as { cause?: unknown }).cause) : "";
+    return `${err.message} ${code} ${cause}`;
+  }
+  return typeof err === "string" ? err : "";
+}
+
+/** Postgres cancels the branding read with SQLSTATE 57014 / statement timeout. */
+function isStatementTimeout(err: unknown): boolean {
+  return /57014|canceling statement due to statement timeout|query_canceled/i.test(errorText(err));
+}
+
 let tdb: TestDb;
 let db: Db;
 
@@ -44,6 +58,11 @@ describe("refreshBrandBounded", () => {
       db,
       brandingDefaultsFromEnv({ BRAND_NAME: "Cadence" }),
     );
+    // Timeout setup must succeed on an unlocked read before we prove cancellation.
+    await expect(svc.syncEmailBrand({ timeoutMs: 300 })).resolves.toMatchObject({
+      brandName: "Cadence",
+    });
+    const errors: unknown[] = [];
     await tdb.sql.begin(async (lock) => {
       await lock`LOCK TABLE branding_settings IN ACCESS EXCLUSIVE MODE`;
       const started = Date.now();
@@ -52,7 +71,12 @@ describe("refreshBrandBounded", () => {
         Array.from({ length: 10 }, (_, i) =>
           refreshBrandBounded(
             async () => {
-              await svc.syncEmailBrand({ timeoutMs: 300 });
+              try {
+                await svc.syncEmailBrand({ timeoutMs: 300 });
+              } catch (err) {
+                errors.push(err);
+                throw err;
+              }
             },
             `pool-${i}`,
             300,
@@ -60,6 +84,10 @@ describe("refreshBrandBounded", () => {
         ),
       );
       expect(Date.now() - started).toBeLessThan(300 + BRAND_REFRESH_FALLBACK_SLACK_MS + 1_500);
+      expect(errors).toHaveLength(10);
+      for (const err of errors) {
+        expect(isStatementTimeout(err)).toBe(true);
+      }
       const queryStarted = Date.now();
       await db.query.users.findFirst();
       expect(Date.now() - queryStarted).toBeLessThan(1_500);

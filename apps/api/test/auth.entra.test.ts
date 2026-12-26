@@ -326,6 +326,33 @@ describe("auth callback slug generation", () => {
     await app.close();
   });
 
+  it("keeps the stored calendar target when another host holds the new contact email", async () => {
+    const fake = makeFakeDb();
+    const { app, login } = await makeAuthApp(fake.db);
+    const first = await login({ oid: "oid-bob", email: "bob@example.com", name: "Bob", emailClaimPresent: true });
+    expect(first.statusCode).toBe(302);
+    fake.users.push({
+      id: "user-other",
+      entraOid: "oid-other",
+      googleSub: null,
+      cloudflareSub: null,
+      email: "taken@example.com",
+      name: "Other",
+      slug: "taken",
+      timezone: "UTC",
+    });
+
+    const again = await login({ oid: "oid-bob", email: "taken@example.com", name: "Bob", emailClaimPresent: true });
+    expect(again.statusCode).toBe(302);
+    expect(fake.users.find((u) => u.entraOid === "oid-bob")?.email).toBe("bob@example.com");
+    expect(fake.calendarAccounts).toHaveLength(1);
+    expect(fake.calendarAccounts[0]).toMatchObject({
+      userId: fake.users.find((u) => u.entraOid === "oid-bob")?.id,
+      externalId: "bob@example.com",
+    });
+    await app.close();
+  });
+
   it("does not link onto an existing Cloudflare-only account by email", async () => {
     const fake = makeFakeDb();
     fake.users.push({

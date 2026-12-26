@@ -22,6 +22,8 @@ export interface AdminDeps {
    *  finalizePoll so a finalized poll inherits double-book protection, calendar
    *  writes and notifications. */
   createBooking: (input: CreateBookingInput) => Promise<BookingResult>;
+  /** Used to unwind a booking if the poll closes while finalize is still returning. */
+  cancelBooking?: (cancelToken: string) => Promise<void>;
 }
 
 const idParams = z.object({ id: z.string().uuid() });
@@ -135,6 +137,7 @@ export async function adminRoutes(app: FastifyInstance, deps: AdminDeps): Promis
     try {
       return await pollsSvc.finalizePoll(
         deps.db, deps.createBooking, userId, params.data.id, parsed.data.optionId, new Date().toISOString(),
+        deps.cancelBooking,
       );
     } catch (err) {
       if (err instanceof NotFoundError) return reply.code(404).send({ error: "not_found" });

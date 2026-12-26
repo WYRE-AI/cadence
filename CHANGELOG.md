@@ -51,6 +51,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refresh, queue rejections are handled immediately, and a hung branding read
   times out instead of stalling booking or worker acknowledgements. Concurrent
   first-time sign-in recovers by provider subject after an insert conflict.
+  A refused Entra contact change no longer retargets the Microsoft 365 calendar.
+  Poll finalize cancels a booking that committed after the poll was closed.
+  Branding reads used for mail cancel in Postgres, and open pages reload branding
+  when they regain focus, clearing a previous logo, favicon, and website link
+  when those values reset to empty.
 
 ### Changed
 

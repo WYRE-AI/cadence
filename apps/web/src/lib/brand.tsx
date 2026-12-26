@@ -10,6 +10,12 @@ import { normalizeHttpUrl, BRAND_HEX_COLOR, type ResolvedBranding } from "@caden
 const DEFAULT_PRIMARY = "#EDE947";
 const DEFAULT_ACCENT = "#00C9DB";
 
+/** Matches the static icon in index.html so a branding reset can restore it. */
+export const DEFAULT_FAVICON =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='3' y='4' width='18' height='18' rx='3' fill='%2300C9DB'/%3E%3Cpath d='M8 2v4M16 2v4M3 10h18' stroke='%23fff' stroke-width='1.75' stroke-linecap='round'/%3E%3Ccircle cx='12' cy='15.5' r='2.25' fill='%23fff'/%3E%3C/svg%3E";
+
+const BRAND_WEBSITE_LINK_ID = "cadence-brand-website";
+
 /** Sanitize a Vite brand URL env: http(s) kept, empty kept, unsafe schemes → "". */
 export function sanitizeBrandUrl(value: string | undefined): string {
   return normalizeHttpUrl(value) ?? "";
@@ -53,42 +59,79 @@ function applyCssVars(b: ResolvedBranding): void {
   );
 }
 
+/** Apply title, favicon, and the external website link. Empty values restore defaults. */
+export function applyDocumentBrand(b: ResolvedBranding): void {
+  applyCssVars(b);
+  document.title = b.brandName;
+
+  let icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+  if (!icon) {
+    icon = document.createElement("link");
+    icon.rel = "icon";
+    document.head.appendChild(icon);
+  }
+  icon.href = b.logoUrl || DEFAULT_FAVICON;
+
+  const existing = document.getElementById(BRAND_WEBSITE_LINK_ID);
+  if (!b.websiteUrl) {
+    existing?.remove();
+    return;
+  }
+  const site = existing instanceof HTMLLinkElement ? existing : document.createElement("link");
+  site.id = BRAND_WEBSITE_LINK_ID;
+  site.rel = "author";
+  site.href = b.websiteUrl;
+  if (!existing) document.head.appendChild(site);
+}
+
 export function BrandProvider({ children }: { children: ReactNode }) {
   const [value, setValue] = useState<ResolvedBranding>(viteBrandDefaults());
 
   useEffect(() => {
     let cancelled = false;
-    fetch("/v1/branding")
-      .then(async (r) => {
-        if (!r.ok) return null;
-        return (await r.json()) as ResolvedBranding;
-      })
-      .then((data) => {
-        if (cancelled || !data) return;
-        const next: ResolvedBranding = {
-          brandName: data.brandName || viteBrandDefaults().brandName,
-          tagline: data.tagline ?? "",
-          logoUrl: sanitizeBrandUrl(data.logoUrl),
-          websiteUrl: sanitizeBrandUrl(data.websiteUrl),
-          supportEmail: data.supportEmail || viteBrandDefaults().supportEmail,
-          primaryColor: sanitizeBrandColor(data.primaryColor, viteBrandDefaults().primaryColor),
-          accentColor: sanitizeBrandColor(data.accentColor, viteBrandDefaults().accentColor),
-          footerText: data.footerText ?? "",
-          hasOverrides: !!data.hasOverrides,
-        };
-        setValue(next);
-        applyCssVars(next);
-      })
-      .catch(() => {
-        /* keep Vite defaults */
-      });
+    let seq = 0;
+    const load = () => {
+      const ticket = ++seq;
+      fetch("/v1/branding")
+        .then(async (r) => {
+          if (!r.ok) return null;
+          return (await r.json()) as ResolvedBranding;
+        })
+        .then((data) => {
+          if (cancelled || ticket !== seq || !data) return;
+          const next: ResolvedBranding = {
+            brandName: data.brandName || viteBrandDefaults().brandName,
+            tagline: data.tagline ?? "",
+            logoUrl: sanitizeBrandUrl(data.logoUrl),
+            websiteUrl: sanitizeBrandUrl(data.websiteUrl),
+            supportEmail: data.supportEmail || viteBrandDefaults().supportEmail,
+            primaryColor: sanitizeBrandColor(data.primaryColor, viteBrandDefaults().primaryColor),
+            accentColor: sanitizeBrandColor(data.accentColor, viteBrandDefaults().accentColor),
+            footerText: data.footerText ?? "",
+            hasOverrides: !!data.hasOverrides,
+          };
+          setValue(next);
+          applyDocumentBrand(next);
+        })
+        .catch(() => {
+          /* keep the last good brand, or Vite defaults on the first load */
+        });
+    };
+    load();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") load();
+    };
+    window.addEventListener("focus", load);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       cancelled = true;
+      window.removeEventListener("focus", load);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, []);
 
   useEffect(() => {
-    applyCssVars(value);
+    applyDocumentBrand(value);
   }, [value]);
 
   return <BrandContext.Provider value={value}>{children}</BrandContext.Provider>;

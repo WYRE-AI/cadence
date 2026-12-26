@@ -196,6 +196,13 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
           // use it for authorization). Match existing hosts by oid only.
           allowEmailLink: false,
         });
+        // provisionUser keeps the stored contact when another host already owns
+        // the claim email. The Graph target must follow that stored address.
+        const host = await deps.db.query.users.findFirst({
+          where: eq(schema.users.id, userId),
+        });
+        if (!host) throw new Error("provisioned user missing");
+        const calendarTarget = host.email;
 
         const expiresAt = Date.now() + tokens.expiresIn * 1000;
         const enc = encryptToken(
@@ -208,10 +215,10 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
         );
         await deps.db
           .insert(schema.calendarAccounts)
-          .values({ userId, provider: "m365", externalId: claims.email, tokensEncrypted: enc })
+          .values({ userId, provider: "m365", externalId: calendarTarget, tokensEncrypted: enc })
           .onConflictDoUpdate({
             target: [schema.calendarAccounts.userId, schema.calendarAccounts.provider],
-            set: { tokensEncrypted: enc, externalId: claims.email },
+            set: { tokensEncrypted: enc, externalId: calendarTarget },
           });
 
         await mintSession(reply, deps, userId, "entra");

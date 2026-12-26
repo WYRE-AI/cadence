@@ -37,10 +37,13 @@ function newPoll(title = "Team sync") {
 }
 
 /** A real bookings row so polls.booking_id's FK is satisfiable by the fake createBookingFn. */
-async function insertBookingRow(): Promise<string> {
+async function insertBookingRow(
+  start = "2026-07-06T09:00:00Z",
+  end = "2026-07-06T09:30:00Z",
+): Promise<string> {
   const [b] = await tdb.sql<{ id: string }[]>`
     INSERT INTO bookings (event_type_id,start_utc,end_utc,invitee_name,invitee_email,invitee_timezone,host_ids,reschedule_token,cancel_token)
-    VALUES (${eventTypeId},'2026-07-06T09:00:00Z','2026-07-06T09:30:00Z','V','v@example.com','UTC','[]'::jsonb,${randomUUID()},${randomUUID()})
+    VALUES (${eventTypeId},${start},${end},'V','v@example.com','UTC','[]'::jsonb,${randomUUID()},${randomUUID()})
     RETURNING id`;
   return b!.id;
 }
@@ -214,6 +217,38 @@ describe("finalizePoll", () => {
     const createBookingFn = async () => { throw new Error("must not be called"); };
     await expect(finalizePoll(db, createBookingFn, hostId, poll.id, poll.options[0]!.id, "2026-06-10T00:00:00.000Z"))
       .rejects.toBeInstanceOf(PollClosedError);
+  });
+
+  it("cancels the committed booking when the poll closes before finalize attaches it", async () => {
+    const poll = await newPoll();
+    const opt = poll.options[0]!;
+    await tdb.sql`
+      INSERT INTO poll_votes (poll_id,option_id,voter_name,voter_email,response)
+      VALUES (${poll.id},${opt.id},'Yay','yay-cancel@example.com','yes')`;
+    const bookingId = await insertBookingRow("2026-07-08T09:00:00Z", "2026-07-08T09:30:00Z");
+    const cancelToken = "c".repeat(32);
+    const cancelled: string[] = [];
+    const createBookingFn = async () => {
+      await cancelPoll(db, hostId, poll.id);
+      return { ...bookingResult(bookingId), cancelToken };
+    };
+    await expect(
+      finalizePoll(
+        db,
+        createBookingFn,
+        hostId,
+        poll.id,
+        opt.id,
+        "2026-06-10T00:00:00.000Z",
+        async (token) => {
+          cancelled.push(token);
+        },
+      ),
+    ).rejects.toBeInstanceOf(PollClosedError);
+    expect(cancelled).toEqual([cancelToken]);
+    const [row] = await tdb.sql<{ status: string; booking_id: string | null }[]>`
+      SELECT status, booking_id FROM polls WHERE id = ${poll.id}`;
+    expect(row).toMatchObject({ status: "cancelled", booking_id: null });
   });
 });
 

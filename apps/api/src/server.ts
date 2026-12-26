@@ -180,6 +180,7 @@ const app = await buildApp({
     // finalizePoll books through the SAME flow as public bookings (holds, EXCLUDE
     // backstop, calendar write, notifications).
     createBooking: (input) => createBooking(db, holder, resolve, input, notify, meetings),
+    cancelBooking: (token) => cancelBooking(db, resolve, token, notify),
   },
   analyticsDeps: {
     db,

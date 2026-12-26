@@ -19,6 +19,9 @@ export class NoYesVotesError extends Error {
 /** Injected so polls stay decoupled from booking internals (and tests can capture calls). */
 export type CreateBookingFn = (input: CreateBookingInput) => Promise<BookingResult>;
 
+/** Cancels a booking that was committed for a poll that is no longer open. */
+export type CancelBookingFn = (cancelToken: string) => Promise<void>;
+
 type PollRow = typeof schema.polls.$inferSelect;
 type OptionRow = typeof schema.pollOptions.$inferSelect;
 type VoteRow = typeof schema.pollVotes.$inferSelect;
@@ -163,6 +166,7 @@ export async function finalizePoll(
   pollId: string,
   optionId: string,
   now: string,
+  cancelBookingFn?: CancelBookingFn,
 ): Promise<PollRow> {
   const poll = await db.query.polls.findFirst({
     where: and(eq(schema.polls.id, pollId), eq(schema.polls.createdBy, userId)),
@@ -201,7 +205,19 @@ export async function finalizePoll(
     .set({ status: "finalized", winningOptionId: optionId, bookingId: booking.id })
     .where(and(eq(schema.polls.id, pollId), eq(schema.polls.status, "open")))
     .returning();
-  if (!updated) throw new PollClosedError();
+  if (!updated) {
+    // Booking (and its queued work) already committed while branding was still
+    // loading. If cancel or a concurrent finalize closed the poll first, unwind.
+    if (cancelBookingFn) {
+      try {
+        await cancelBookingFn(booking.cancelToken);
+      } catch (err) {
+        console.error(`[poll ${pollId}] failed to cancel booking ${booking.id} after poll closed`, err);
+        throw err;
+      }
+    }
+    throw new PollClosedError();
+  }
   return updated;
 }
 
