@@ -206,9 +206,15 @@ export async function finalizePoll(
     .where(and(eq(schema.polls.id, pollId), eq(schema.polls.status, "open")))
     .returning();
   if (!updated) {
-    // Booking (and its queued work) already committed while branding was still
-    // loading. If cancel or a concurrent finalize closed the poll first, unwind.
-    if (cancelBookingFn) {
+    // The booking flow already returned. Unwind only a booking this call created
+    // and that no finalizer attached. A reused (deduped) booking, or one another
+    // finalizer stored on the poll, must stay confirmed.
+    const current = await db.query.polls.findFirst({
+      where: eq(schema.polls.id, pollId),
+    });
+    const attachedHere = current?.bookingId === booking.id;
+    const createdHere = booking.reused !== true;
+    if (!attachedHere && createdHere && cancelBookingFn) {
       try {
         await cancelBookingFn(booking.cancelToken);
       } catch (err) {

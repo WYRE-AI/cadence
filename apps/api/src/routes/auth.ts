@@ -25,7 +25,7 @@ import {
 import { signSession, readSession } from "../auth/session.js";
 import { encryptToken } from "../crypto.js";
 import { upsertGoogleAccount } from "../services/calendars.js";
-import { provisionUser } from "../services/users.js";
+import { provisionUser, provisionUserAccount } from "../services/users.js";
 import type { JWTVerifyGetKey } from "jose";
 
 /**
@@ -186,7 +186,7 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
         const tokens = await entra.exchange(code);
         const claims = await entra.verifyIdToken(tokens.idToken);
 
-        const userId = await provisionUser(deps.db, {
+        const provisioned = await provisionUserAccount(deps.db, {
           provider: "entra",
           subject: claims.oid,
           email: claims.email,
@@ -196,13 +196,10 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
           // use it for authorization). Match existing hosts by oid only.
           allowEmailLink: false,
         });
-        // provisionUser keeps the stored contact when another host already owns
-        // the claim email. The Graph target must follow that stored address.
-        const host = await deps.db.query.users.findFirst({
-          where: eq(schema.users.id, userId),
-        });
-        if (!host) throw new Error("provisioned user missing");
-        const calendarTarget = host.email;
+        const userId = provisioned.id;
+        // Use the address this login settled on. A later re-read can observe a
+        // concurrent callback's host update and pair these tokens with that address.
+        const calendarTarget = provisioned.email;
 
         const expiresAt = Date.now() + tokens.expiresIn * 1000;
         const enc = encryptToken(

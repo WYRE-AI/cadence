@@ -56,6 +56,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Branding reads used for mail cancel in Postgres, and open pages reload branding
   when they regain focus, clearing a previous logo, favicon, and website link
   when those values reset to empty.
+  Poll unwind cancels only a booking that finalize created, and never a reused
+  booking or one another finalizer already attached. Calendar deletion failures
+  no longer leave a booking confirmed with live reminders. API startup applies
+  env branding and bounds the database read. Entra calendar tokens stay paired
+  with the address that login settled on.
 
 ### Changed
 

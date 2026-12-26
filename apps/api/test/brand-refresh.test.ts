@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { configureEmailBrand, getEmailBrand, resetEmailBrand } from "@cadence/emails";
 import { startTestDb, type TestDb } from "./helpers/pg.js";
 import { makeDb, type Db } from "../src/db.js";
-import { BrandingService, brandingDefaultsFromEnv } from "../src/services/branding.js";
+import { BrandingService, brandingDefaultsFromEnv, syncBrandAtStartup } from "../src/services/branding.js";
 import {
   refreshBrandBounded,
   BRAND_REFRESH_FALLBACK_SLACK_MS,
@@ -110,5 +111,21 @@ describe("refreshBrandBounded", () => {
     } finally {
       process.off("unhandledRejection", onUnhandled);
     }
+  });
+
+  it("startup falls back to env branding when the DB read is blocked", async () => {
+    resetEmailBrand();
+    configureEmailBrand({ name: "StaleBrand" });
+    const svc = new BrandingService(
+      db,
+      brandingDefaultsFromEnv({ BRAND_NAME: "StartupCadence" }),
+    );
+    await tdb.sql.begin(async (lock) => {
+      await lock`LOCK TABLE branding_settings IN ACCESS EXCLUSIVE MODE`;
+      const started = Date.now();
+      await syncBrandAtStartup(svc);
+      expect(Date.now() - started).toBeLessThan(4_000);
+      expect(getEmailBrand().name).toBe("StartupCadence");
+    });
   });
 });

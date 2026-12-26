@@ -22,7 +22,7 @@ import { getBookingByToken } from "./services/booking-lookup.js";
 import { getPublicPoll, castBallot } from "./services/polls.js";
 import { getPublicRoutingForm, evaluateRoutingForm } from "./services/routing.js";
 import { recordPageView } from "./services/analytics.js";
-import { BrandingService, brandingDefaultsFromEnv } from "./services/branding.js";
+import { BrandingService, brandingDefaultsFromEnv, syncBrandAtStartup } from "./services/branding.js";
 import { BRAND_REFRESH_TIMEOUT_MS } from "./services/brand-refresh.js";
 import { ResendEmailSender } from "./email.js";
 import { ZoomMeetingLinkProvider } from "./zoom.js";
@@ -35,7 +35,7 @@ const { db } = makeDb(config.DATABASE_URL);
 
 const brandingDefaults = brandingDefaultsFromEnv(config);
 const branding = new BrandingService(db, brandingDefaults);
-await branding.syncEmailBrand();
+await syncBrandAtStartup(branding);
 
 const holder = new RedisSlotHolder(new Redis(config.REDIS_URL));
 const bullConnection = new Redis(config.REDIS_URL, { maxRetriesPerRequest: null });

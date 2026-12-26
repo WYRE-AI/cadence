@@ -3,6 +3,12 @@ import * as schema from "@cadence/db";
 import type { AuthProviderId } from "@cadence/shared";
 import type { Db } from "../db.js";
 
+export interface ProvisionedUser {
+  id: string;
+  /** Contact email this call settled on. A refused claim keeps the stored address. */
+  email: string;
+}
+
 export interface ProvisionIdentity {
   provider: AuthProviderId;
   subject: string;
@@ -121,7 +127,7 @@ async function refreshKnownSubject(
   user: typeof schema.users.$inferSelect,
   email: string,
   name: string,
-): Promise<string> {
+): Promise<ProvisionedUser> {
   const holders = await db.query.users.findMany({
     where: eq(schema.users.email, email),
   });
@@ -132,14 +138,15 @@ async function refreshKnownSubject(
       .update(schema.users)
       .set({ email: nextEmail, name })
       .where(eq(schema.users.id, user.id));
+    return { id: user.id, email: nextEmail };
   } catch (err) {
     if (!isEmailUniqueViolation(err) || nextEmail === user.email) throw err;
     await db
       .update(schema.users)
       .set({ name })
       .where(eq(schema.users.id, user.id));
+    return { id: user.id, email: user.email };
   }
-  return user.id;
 }
 
 /**
@@ -156,6 +163,11 @@ async function refreshKnownSubject(
  * a mixed-case collision fails closed instead of inserting a duplicate.
  */
 export async function provisionUser(db: Db, identity: ProvisionIdentity): Promise<string> {
+  return (await provisionUserAccount(db, identity)).id;
+}
+
+/** Same lookup as {@link provisionUser}, and returns the email this call stored. */
+export async function provisionUserAccount(db: Db, identity: ProvisionIdentity): Promise<ProvisionedUser> {
   const email = identity.email.trim().toLowerCase();
   if (!email) throw new Error("provisionUser: empty email");
   if (!identity.emailVerified) throw new Error("provisionUser: email must be verified");
@@ -209,7 +221,7 @@ export async function provisionUser(db: Db, identity: ProvisionIdentity): Promis
       )
       .returning({ id: schema.users.id });
     if (!updated[0]) throw new Error(SUBJECT_CONFLICT);
-    return byEmail.id;
+    return { id: byEmail.id, email };
   }
 
   try {
@@ -222,7 +234,7 @@ export async function provisionUser(db: Db, identity: ProvisionIdentity): Promis
         ...subjectValue(identity.provider, identity.subject),
       })
       .returning({ id: schema.users.id });
-    return created!.id;
+    return { id: created!.id, email };
   } catch (err) {
     // Concurrent first sign-in can lose the insert race on the provider
     // subject. Recover only by that verified (provider, subject) — never by

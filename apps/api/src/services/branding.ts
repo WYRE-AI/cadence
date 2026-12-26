@@ -7,6 +7,7 @@ import {
 } from "@cadence/shared";
 import { configureEmailBrand } from "@cadence/emails";
 import type { Db } from "../db.js";
+import { BRAND_REFRESH_TIMEOUT_MS, refreshBrandBounded } from "./brand-refresh.js";
 
 export interface BrandingEnvDefaults {
   brandName: string;
@@ -145,6 +146,18 @@ export class BrandingService {
     });
   }
 
+  /** Apply env defaults to the email renderer without reading the database. */
+  applyEnvBrand(): void {
+    configureEmailBrand({
+      name: this.defaults.brandName,
+      logoUrl: this.defaults.logoUrl,
+      websiteUrl: this.defaults.websiteUrl,
+      footerLabel: this.defaults.footerText || this.defaults.brandName,
+      primaryColor: this.defaults.primaryColor,
+      accentColor: this.defaults.accentColor,
+    });
+  }
+
   /** Load DB branding and apply it to the process-local email renderer. */
   async syncEmailBrand(opts?: { timeoutMs?: number }): Promise<ResolvedBranding> {
     // Bypass TTL so other replicas (and this process after another replica's
@@ -236,4 +249,16 @@ export class BrandingService {
     this.invalidate();
     return this.getResolved();
   }
+}
+
+/**
+ * Startup brand load. Env defaults are applied first so a failed or timed-out
+ * DB read cannot block listen or leave the renderer unconfigured. The DB read
+ * itself uses a statement timeout and a JS fallback.
+ */
+export async function syncBrandAtStartup(branding: BrandingService): Promise<void> {
+  branding.applyEnvBrand();
+  await refreshBrandBounded(async () => {
+    await branding.syncEmailBrand({ timeoutMs: BRAND_REFRESH_TIMEOUT_MS });
+  }, "[startup]");
 }
