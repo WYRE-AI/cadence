@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { InvalidAnswersError, NotFoundError, SlotTakenError } from "../services/booking.js";
+import { InvalidAnswersError, NotFoundError, SlotTakenError, publicBookingResult } from "../services/booking.js";
 
 const createBody = z.object({
   eventTypeId: z.string().uuid(),
@@ -20,7 +20,7 @@ export async function bookingRoutes(app: FastifyInstance): Promise<void> {
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
     try {
       const result = await app.deps.createBooking({ ...parsed.data, now: new Date().toISOString() });
-      return reply.code(201).send(result);
+      return reply.code(201).send(publicBookingResult(result));
     } catch (err) {
       if (err instanceof SlotTakenError) return reply.code(409).send({ error: "slot_taken" });
       if (err instanceof InvalidAnswersError) return reply.code(400).send({ error: "invalid_answers", issues: err.issues });
@@ -41,7 +41,7 @@ export async function bookingRoutes(app: FastifyInstance): Promise<void> {
     const { token } = req.params as { token: string };
     try {
       const result = await app.deps.rescheduleBooking(token, { ...parsed.data, now: new Date().toISOString() });
-      return reply.send(result);
+      return reply.send(publicBookingResult(result));
     } catch (err) {
       if (err instanceof SlotTakenError) return reply.code(409).send({ error: "slot_taken" });
       if (err instanceof NotFoundError) return reply.code(404).send({ error: "not_found" });

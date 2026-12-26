@@ -19,6 +19,7 @@ import { RoutingFormsPage } from "./pages/admin/RoutingFormsPage.js";
 import { RoutingFormEditor } from "./pages/admin/RoutingFormEditor.js";
 import { AnalyticsPage } from "./pages/admin/AnalyticsPage.js";
 import { CalendarsPage } from "./pages/admin/CalendarsPage.js";
+import { BrandingPage } from "./pages/admin/BrandingPage.js";
 import { Landing } from "./pages/Landing.js";
 import { Spinner } from "./components/Spinner.js";
 import { useEventTypeBySlug } from "./api/queries.js";
@@ -60,7 +61,8 @@ function ManageRoute({ mode }: { mode: "cancel" | "reschedule" }) {
   return <ManageBookingPage api={api} mode={mode} token={token} />;
 }
 
-function login() { window.location.href = "/v1/auth/login"; }
+/** Send unauthenticated admin visitors to the branded landing (provider picker). */
+function login() { window.location.href = "/"; }
 
 /** Wrap an admin page in the auth gate + persistent app shell. */
 function adminPage(content: ReactNode) {
@@ -125,6 +127,10 @@ function AdminCalendars() {
   return adminPage(<CalendarsPage api={adminApi} />);
 }
 
+function AdminBranding() {
+  return adminPage(<BrandingPage api={adminApi} />);
+}
+
 function AdminRoutingForm() {
   const { id } = useParams();
   const nav = useNavigate();
@@ -154,6 +160,7 @@ export function App() {
       <Route path="/admin/routing-forms/:id" element={<AdminRoutingForm />} />
       <Route path="/admin/analytics" element={<AdminAnalytics />} />
       <Route path="/admin/calendars" element={<AdminCalendars />} />
+      <Route path="/admin/branding" element={<AdminBranding />} />
       <Route path="/poll/:pollId" element={<PollRoute />} />
       <Route path="/route/:userSlug/:formSlug" element={<RoutingFormRoute />} />
       <Route path="/:userSlug/:eventSlug" element={<SlugBookingRoute />} />

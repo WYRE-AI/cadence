@@ -41,9 +41,16 @@ az ad app credential reset --id "$APP_ID" --display-name cadence-prod --query pa
 Scope GUIDs: `Calendars.ReadWrite=1ec239c2-d7c9-4623-a91a-a9775856bb36`, `offline_access=7427e0e9-2fba-42fe-b0c0-848c9e6a8182`, `openid=37f7f235-527c-4136-accd-4a02d197296e`, `profile=14dad69e-099b-42c9-810b-d002981feec1`, `email=64a6cdd6-aab1-4aaf-94b8-3cc8405e90d0`. Verify any drift with:
 `az ad sp show --id 00000003-0000-0000-c000-000000000000 --query "oauth2PermissionScopes[].{v:value,id:id}" -o table`
 
-> **Auth caveat:** Staff admin login is Microsoft Entra ID only (`ENTRA_*`),
-> single-tenant (`AzureADMyOrg`). Configure your own app registration in *your*
-> Entra tenant; there is no built-in local/password or multi-tenant login yet.
+> **Auth:** Staff admin login supports Entra ID (`ENTRA_*`), Google Workspace
+> (`GOOGLE_AUTH_*`), and/or Cloudflare Access (`CF_ACCESS_*`) — enable any
+> combination. When Google Workspace login is enabled, `GOOGLE_AUTH_ALLOWED_DOMAINS`
+> is **required** (the API refuses to boot without a non-empty allowlist; consumer
+> accounts without a matching `hd` are rejected). Entra remains single-tenant
+> (`AzureADMyOrg`). There is no local username/password login.
+> Keep `ENTRA_*` configured if existing Microsoft 365 calendar connections must
+> continue to refresh, even when staff sign in with Google or Cloudflare Access.
+> Set `ENTRA_AUTH_ENABLED=false` to disable Entra staff login without removing
+> those Graph credentials.
 
 ## 2. Generate secrets
 ```bash

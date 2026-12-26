@@ -7,6 +7,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Multi-provider staff authentication.** Any combination of Microsoft Entra ID,
+  Google Workspace OIDC, and Cloudflare Access can be enabled via env vars.
+  `GET /v1/auth/providers` advertises configured providers to the SPA login screen.
+  Google Workspace login uses Authorization Code + PKCE (`S256`), signed state/nonce
+  cookies, JWKS-verified ID tokens, and fail-closed `email_verified` checks.
+  `GOOGLE_AUTH_ALLOWED_DOMAINS` is required when Workspace login is enabled and
+  requires matching `hd` and email domain (consumer accounts without `hd` are rejected). Cloudflare
+  Access verifies `Cf-Access-Jwt-Assertion` (or `CF_Authorization`) against the team
+  JWKS and never trusts the plain email header. Entra ID behavior is unchanged.
+  Google Calendar connect (`GOOGLE_CLIENT_*`) remains separate from Workspace login
+  (`GOOGLE_AUTH_*`).
+- **Configurable branding (DB + Admin UI).** Migration `0016` adds a single-row
+  `branding_settings` table. Resolved branding merges non-null DB overrides over
+  `BRAND_*` env defaults (with strict http(s) URL and `#RRGGBB` color validation).
+  `GET /v1/branding` (public), `PUT`/`DELETE /v1/admin/branding` (authenticated).
+  SPA fetches branding on boot, applies `--cadence-*` CSS variables, and exposes an
+  Admin → Branding panel with live preview. Transactional emails use the resolved
+  brand (HTML-escaped).
+
+### Security
+
+- Google Workspace OIDC fails closed without a domain allowlist; consumer accounts
+  lacking `hd` are rejected. Cloudflare Access logout no longer cancels the Access
+  logout redirect. Auth JWKS verifiers are reused (no per-request remote JWKS).
+  Hex colors are validated before CSS/email interpolation; Google ID tokens pin
+  RS256; OAuth state/nonce use timing-safe compares; mutating `/v1/admin/*` routes
+  reject cross-origin `Origin`/`Referer`.
+- Account matching is by provider subject only. Google, Cloudflare, and Entra
+  sign-in never auto-link onto an existing host row by email. Email lookup is
+  case-insensitive so mixed-case collisions fail closed. Email branding is
+  re-read from the database before send so other replicas pick up admin changes.
+  Email CTA/accent text falls back when contrast is low. Branding refresh
+  failures no longer skip reminder schedule or cancel. `ENTRA_AUTH_ENABLED=false`
+  disables Entra staff login while keeping Graph refresh credentials. After
+  logout (including legacy sessions with no `authProvider`), Cloudflare
+  `/v1/auth/me` auto-exchange is skipped until the next explicit sign-in.
+  Entra contact and Graph destinations keep `preferred_username` ahead of the
+  mutable `email` claim. Known-subject sign-in survives a legacy case-variant
+  email collision. Reminder and workflow queue work starts before branding
+  refresh, queue rejections are handled immediately, and a hung branding read
+  times out instead of stalling booking or worker acknowledgements. Concurrent
+  first-time sign-in recovers by provider subject after an insert conflict.
+  A refused Entra contact change no longer retargets the Microsoft 365 calendar.
+  Poll finalize cancels a booking that committed after the poll was closed.
+  Branding reads used for mail cancel in Postgres, and open pages reload branding
+  when they regain focus, clearing a previous logo, favicon, and website link
+  when those values reset to empty.
+  Poll unwind cancels only a booking that finalize created, and never a reused
+  booking or one another poll already attached. Calendar deletion failures
+  no longer leave a booking confirmed with live reminders. API startup applies
+  env branding and bounds the database read. Confirmation mail is sent before
+  the post-booking branding refresh. When an Entra contact email collides,
+  sign-in keeps the stored profile and does not replace the Microsoft 365
+  connection with fresh tokens aimed at that stale address.
+
 ### Changed
 
 - **Open-source / white-label cleanup.** Externalized brand name, logo, and support
@@ -14,8 +71,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   legacy brand CSS tokens to `--cadence-*`. Removed the org-specific event-type seed
   migration (`0016`). Dropped internal `docs/superpowers/` planning artifacts.
   Added Apache-2.0 `LICENSE`, self-host `docker-compose.yml`, root `.env.example`,
-  and a public self-hoster README (Entra auth caveat documented). Compose binds
-  Postgres/Redis to loopback only; brand logo/website URLs accept http(s) only.
+  and a public self-hoster README. Compose binds Postgres/Redis to loopback only;
+  brand logo/website URLs accept http(s) only. Staff auth is no longer Entra-only.
+
 
 ### Added
 

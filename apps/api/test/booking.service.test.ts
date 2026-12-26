@@ -115,6 +115,46 @@ describe("cancelBooking", () => {
     const notify = { email: new FakeEmailSender(), reminders: new MemoryReminderScheduler(), publicBaseUrl: "https://cadence.example.com" };
     await expect(cancelBooking(db, resolve, "nope", notify)).rejects.toThrow(/not found/i);
   });
+
+  it("cancels the booking and reminders when calendar deletion fails", async () => {
+    const provider = new FakeProvider();
+    provider.deleteEvent = async () => {
+      throw new Error("calendar delete failed");
+    };
+    const resolve = async () => ({ provider, externalId: "h@example.com", accessToken: "t" });
+    const reminders = new MemoryReminderScheduler();
+    const notify = { email: new FakeEmailSender(), reminders, publicBaseUrl: "https://cadence.example.com" };
+    const created = await createBooking(db, new MemorySlotHolder(), resolve, {
+      ...baseInput,
+      eventTypeId,
+      inviteeEmail: "cal-fail@example.com",
+      start: "2026-08-10T09:00:00.000Z",
+      end: "2026-08-10T09:30:00.000Z",
+    }, notify);
+    expect(reminders.scheduled.some((s) => s.bookingId === created.id)).toBe(true);
+    await expect(cancelBooking(db, resolve, created.cancelToken, notify)).resolves.toBeUndefined();
+    const rows = await tdb.sql`SELECT status FROM bookings WHERE id = ${created.id}`;
+    expect((rows[0] as { status: string }).status).toBe("cancelled");
+    expect(reminders.cancelled).toContain(created.id);
+    expect(reminders.scheduled.some((s) => s.bookingId === created.id)).toBe(false);
+  });
+
+  it("marks an idempotent retry as reused", async () => {
+    const provider = new FakeProvider();
+    const resolve = async () => ({ provider, externalId: "h@example.com", accessToken: "t" });
+    const notify = { email: new FakeEmailSender(), reminders: new MemoryReminderScheduler(), publicBaseUrl: "https://cadence.example.com" };
+    const input = {
+      ...baseInput,
+      eventTypeId,
+      inviteeEmail: "reuse@example.com",
+      start: "2026-08-31T09:00:00.000Z",
+      end: "2026-08-31T09:30:00.000Z",
+    };
+    const first = await createBooking(db, new MemorySlotHolder(), resolve, input, notify);
+    const second = await createBooking(db, new MemorySlotHolder(), resolve, input, notify);
+    expect(first.reused).toBeUndefined();
+    expect(second).toMatchObject({ id: first.id, reused: true });
+  });
 });
 
 describe("rescheduleBooking atomicity", () => {
@@ -176,6 +216,58 @@ describe("rescheduleBooking atomicity", () => {
     expect(moved.id).not.toBe(orig.id);
     const oldRow = await tdb.sql`SELECT status FROM bookings WHERE id = ${orig.id}`;
     expect((oldRow[0] as { status: string }).status).toBe("cancelled");
+  });
+
+  it("cancels the original booking before a hung branding refresh", async () => {
+    const provider = new FakeProvider();
+    const resolve = async () => ({ provider, externalId: "atomic-host@example.com", accessToken: "t" });
+    const reminders = new MemoryReminderScheduler();
+    const baseNotify = { email: new FakeEmailSender(), reminders, publicBaseUrl: "https://cadence.example.com" };
+    const orig = await createBooking(atomicDb, new MemorySlotHolder(), resolve, {
+      ...atomicBase,
+      eventTypeId: atomicEventTypeId,
+      inviteeEmail: "hang-resched@example.com",
+      start: "2026-08-17T09:00:00.000Z",
+      end: "2026-08-17T09:30:00.000Z",
+    }, baseNotify);
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolveGate) => {
+      release = resolveGate;
+    });
+    let refreshStarted = false;
+    const notify = {
+      ...baseNotify,
+      refreshBrand: () => {
+        refreshStarted = true;
+        return gate;
+      },
+    };
+    const pending = rescheduleBooking(atomicDb, new MemorySlotHolder(), resolve, orig.rescheduleToken, {
+      start: "2026-08-17T09:30:00.000Z",
+      end: "2026-08-17T10:00:00.000Z",
+      now: atomicBase.now,
+    }, notify);
+
+    const deadline = Date.now() + 8_000;
+    let status = "confirmed";
+    while (Date.now() < deadline) {
+      const refreshBeforeQuery = refreshStarted;
+      const rows = await tdb.sql<{ status: string }[]>`SELECT status FROM bookings WHERE id = ${orig.id}`;
+      status = rows[0]!.status;
+      // A branding wait between create and cancel would start the refresh
+      // while the original booking is still confirmed. Compare the flag from
+      // before the query so a cancel that commits during the query cannot fail this.
+      expect(refreshBeforeQuery && status !== "cancelled").toBe(false);
+      if (status === "cancelled") break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(status).toBe("cancelled");
+    release();
+    const moved = await pending;
+    expect(moved.id).not.toBe(orig.id);
+    const replacement = await tdb.sql`SELECT status FROM bookings WHERE id = ${moved.id}`;
+    expect((replacement[0] as { status: string }).status).toBe("confirmed");
   });
 });
 
@@ -250,6 +342,227 @@ describe("booking notifications", () => {
     await cancelBooking(db, resolve, created.cancelToken, notify);
     expect(reminders.cancelled).toContain(created.id);
     expect(email.sent.length).toBeGreaterThanOrEqual(1); // invitee + host cancel
+  });
+
+  it("schedules reminders before a slow branding refresh resolves", async () => {
+    const email = new FakeEmailSender();
+    const reminders = new MemoryReminderScheduler();
+    const provider = new FakeProvider();
+    const resolve = async () => ({ provider, externalId: "h@example.com", accessToken: "t" });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const notify = {
+      email,
+      reminders,
+      publicBaseUrl: "https://cadence.example.com",
+      refreshBrand: () => gate,
+    };
+    const pending = createBooking(db, new MemorySlotHolder(), resolve, {
+      ...baseInput,
+      eventTypeId,
+      inviteeEmail: "brand-slow@example.com",
+      start: "2026-07-13T09:00:00.000Z",
+      end: "2026-07-13T09:30:00.000Z",
+    }, notify);
+    const deadline = Date.now() + 2000;
+    while (reminders.scheduled.length === 0 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(reminders.scheduled.length).toBeGreaterThan(0);
+    release();
+    const res = await pending;
+    expect(res.id).toBeTruthy();
+    expect(reminders.scheduled.some((s) => s.bookingId === res.id)).toBe(true);
+
+    let cancelRelease!: () => void;
+    const cancelGate = new Promise<void>((r) => {
+      cancelRelease = r;
+    });
+    const cancelPending = cancelBooking(db, resolve, res.cancelToken, {
+      ...notify,
+      refreshBrand: () => cancelGate,
+    });
+    const cancelDeadline = Date.now() + 2000;
+    while (!reminders.cancelled.includes(res.id) && Date.now() < cancelDeadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(reminders.cancelled).toContain(res.id);
+    cancelRelease();
+    await cancelPending;
+  });
+
+  it("returns a committed booking when branding refresh never settles", async () => {
+    const email = new FakeEmailSender();
+    const reminders = new MemoryReminderScheduler();
+    const provider = new FakeProvider();
+    const resolve = async () => ({ provider, externalId: "h@example.com", accessToken: "t" });
+    const notify = {
+      email,
+      reminders,
+      publicBaseUrl: "https://cadence.example.com",
+      refreshBrand: () => new Promise<void>(() => {}),
+    };
+    const started = Date.now();
+    const res = await createBooking(db, new MemorySlotHolder(), resolve, {
+      ...baseInput,
+      eventTypeId,
+      inviteeEmail: "brand-hang@example.com",
+      start: "2026-07-27T09:00:00.000Z",
+      end: "2026-07-27T09:30:00.000Z",
+    }, notify);
+    expect(res.id).toBeTruthy();
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(reminders.scheduled.some((s) => s.bookingId === res.id)).toBe(true);
+  });
+
+  it("sends confirmation mail before a hung branding refresh finishes", async () => {
+    const email = new FakeEmailSender();
+    const reminders = new MemoryReminderScheduler();
+    const provider = new FakeProvider();
+    const resolve = async () => ({ provider, externalId: "h@example.com", accessToken: "t" });
+    let release!: () => void;
+    const gate = new Promise<void>((resolveGate) => {
+      release = resolveGate;
+    });
+    let confirmationSentBeforeRefresh = false;
+    const notify = {
+      email,
+      reminders,
+      publicBaseUrl: "https://cadence.example.com",
+      refreshBrand: () => {
+        confirmationSentBeforeRefresh = email.sent.some(
+          (m) => m.to === "confirm-before-brand@example.com",
+        );
+        return gate;
+      },
+    };
+    const pending = createBooking(db, new MemorySlotHolder(), resolve, {
+      ...baseInput,
+      eventTypeId,
+      inviteeEmail: "confirm-before-brand@example.com",
+      start: "2026-09-07T09:00:00.000Z",
+      end: "2026-09-07T09:30:00.000Z",
+    }, notify);
+
+    const deadline = Date.now() + 4_000;
+    while (Date.now() < deadline && email.sent.length === 0) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    release();
+    await pending;
+    expect(confirmationSentBeforeRefresh).toBe(true);
+  });
+
+  it("handles a queue rejection that settles before branding refresh resolves", async () => {
+    const email = new FakeEmailSender();
+    const provider = new FakeProvider();
+    const resolve = async () => ({ provider, externalId: "h@example.com", accessToken: "t" });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    let scheduleStarted = false;
+    let cancelStarted = false;
+    const reminders = {
+      schedule: async () => {
+        scheduleStarted = true;
+        throw new Error("redis schedule down");
+      },
+      scheduleWorkflow: async () => {},
+      cancelAll: async () => {
+        cancelStarted = true;
+        throw new Error("redis cancel down");
+      },
+    };
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const notify = {
+        email,
+        reminders,
+        publicBaseUrl: "https://cadence.example.com",
+        refreshBrand: () => gate,
+      };
+      const pending = createBooking(db, new MemorySlotHolder(), resolve, {
+        ...baseInput,
+        eventTypeId,
+        inviteeEmail: "queue-race@example.com",
+        start: "2026-08-03T09:00:00.000Z",
+        end: "2026-08-03T09:30:00.000Z",
+      }, notify);
+      const deadline = Date.now() + 2000;
+      while (!scheduleStarted && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      expect(scheduleStarted).toBe(true);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(unhandled).toEqual([]);
+      release();
+      const res = await pending;
+      expect(res.id).toBeTruthy();
+      expect(unhandled).toEqual([]);
+
+      let cancelRelease!: () => void;
+      const cancelGate = new Promise<void>((r) => {
+        cancelRelease = r;
+      });
+      const cancelPending = cancelBooking(db, resolve, res.cancelToken, {
+        ...notify,
+        refreshBrand: () => cancelGate,
+      });
+      const cancelDeadline = Date.now() + 2000;
+      while (!cancelStarted && Date.now() < cancelDeadline) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      expect(cancelStarted).toBe(true);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(unhandled).toEqual([]);
+      cancelRelease();
+      await cancelPending;
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("still schedules reminders when branding refresh fails", async () => {
+    const email = new FakeEmailSender();
+    const reminders = new MemoryReminderScheduler();
+    const provider = new FakeProvider();
+    const resolve = async () => ({ provider, externalId: "h@example.com", accessToken: "t" });
+    const notify = {
+      email,
+      reminders,
+      publicBaseUrl: "https://cadence.example.com",
+      refreshBrand: async () => {
+        throw new Error("branding db down");
+      },
+    };
+    await tdb.sql`UPDATE event_types SET workflows = ${tdb.sql.json([
+      { id: "wf-brand", offsetMin: -60, recipient: "invitee", subject: "Prep", body: "Soon" },
+    ])} WHERE id = ${eventTypeId}`;
+    try {
+      const res = await createBooking(db, new MemorySlotHolder(), resolve,
+        {
+          ...baseInput,
+          eventTypeId,
+          inviteeEmail: "brand-fail@example.com",
+          start: "2026-07-06T09:00:00.000Z",
+          end: "2026-07-06T09:30:00.000Z",
+        }, notify);
+      expect(res.id).toBeTruthy();
+      expect(reminders.scheduled.some((s) => s.bookingId === res.id)).toBe(true);
+      expect(reminders.scheduledWorkflows.some((s) => s.bookingId === res.id && s.stepId === "wf-brand")).toBe(true);
+      await cancelBooking(db, resolve, res.cancelToken, notify);
+      expect(reminders.cancelled).toContain(res.id);
+    } finally {
+      await tdb.sql`UPDATE event_types SET workflows = '[]'::jsonb WHERE id = ${eventTypeId}`;
+    }
   });
 
   it("does not fail the booking when the email sender throws (best-effort isolation)", async () => {

@@ -4,17 +4,43 @@ Self-hostable open-source scheduling — a Calendly-style platform you run yours
 
 Book **1:1**, **round-robin**, **collective**, and **group** meetings with **Microsoft 365**, **Google Calendar**, or **CalDAV**. Generate **Teams**, **Zoom**, or **Google Meet** links. Expose scheduling to agents via a built-in **MCP server**.
 
-## Important: authentication caveat
+## Staff authentication
 
-Staff admin login currently uses **Microsoft Entra ID only** (`ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_CLIENT_SECRET`, `ENTRA_REDIRECT_URI`). The app registration is **single-tenant** (`AzureADMyOrg`): only users in *your* Entra directory can sign in.
+Staff admin login supports any combination of:
 
-There is no local username/password login yet. To self-host you must:
+| Provider | Env vars | Notes |
+| --- | --- | --- |
+| **Microsoft Entra ID** | `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_CLIENT_SECRET`, `ENTRA_REDIRECT_URI` | Single-tenant (`AzureADMyOrg`). Also connects M365 calendar at sign-in. |
+| **Google Workspace** | `GOOGLE_AUTH_CLIENT_ID`, `GOOGLE_AUTH_CLIENT_SECRET`, **`GOOGLE_AUTH_ALLOWED_DOMAINS`** (required), optional `GOOGLE_AUTH_REDIRECT_URI` | OIDC + PKCE. Completely separate from Google **Calendar** connect (`GOOGLE_CLIENT_*`). Allowlist is fail-closed. |
+| **Cloudflare Access** | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, optional `CF_ACCESS_ALLOWED_DOMAINS` | Verifies the Access JWT (`Cf-Access-Jwt-Assertion` / `CF_Authorization`). Never trusts the plain email header. |
+
+`GET /v1/auth/providers` returns which providers are enabled so the login screen only shows configured options. There is no local username/password. Invitees booking via a public link never need an account.
+
+Account matching is by provider subject only. A Google, Cloudflare, or Entra sign-in never auto-links onto an existing host row by email, including rows created by another provider. Email collisions fail closed so one IdP cannot take over another host account. Keep `ENTRA_*` set if Microsoft 365 calendar connections must keep refreshing after staff sign-in moves to another provider. Set `ENTRA_AUTH_ENABLED=false` to turn off Entra staff login while leaving those Graph credentials in place.
+
+### Entra ID setup
 
 1. Create an app registration in your Entra tenant (web platform, redirect to `{PUBLIC_BASE_URL}/v1/auth/callback`).
 2. Grant delegated Graph scopes: `Calendars.ReadWrite`, `offline_access`, `openid`, `profile`, `email`.
 3. Set the `ENTRA_*` env vars (see `.env.example` and [`docs/DEPLOY.md`](docs/DEPLOY.md)).
 
-Invitees booking via a public link never need an account.
+### Google Workspace setup
+
+1. Create an OAuth client (Web) in Google Cloud Console with redirect `{PUBLIC_BASE_URL}/v1/auth/google-workspace/callback`.
+2. Enable the Google People API / OIDC scopes (`openid`, `profile`, `email`).
+3. Set `GOOGLE_AUTH_CLIENT_ID` / `GOOGLE_AUTH_CLIENT_SECRET` **and** `GOOGLE_AUTH_ALLOWED_DOMAINS=acme.com` (required; matching `hd` **and** email domain; rejects consumer `@gmail.com` and accounts without `hd`). The API refuses to boot if Workspace login is enabled without an allowlist.
+
+### Cloudflare Access setup
+
+1. Put Cadence behind a Cloudflare Access application.
+2. Copy the team domain (e.g. `acme.cloudflareaccess.com`) and the application Audience (`aud`) tag.
+3. Set `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD`. Users hitting `/v1/auth/cloudflare/login` (or `/v1/auth/me` with auto-exchange) get a Cadence session after JWT verification.
+
+## Configurable branding
+
+Env defaults (`BRAND_*` / `VITE_BRAND_*`) apply at boot. Admins can override them in **Admin → Branding** (stored in `branding_settings`, layered over env). Public booking pages, login, admin chrome, and transactional emails all use the resolved branding. Logo/website URLs must be `http(s)`; colors must be `#RRGGBB`.
+
+`GET /v1/branding` (public) returns the resolved object. `PUT` / `DELETE /v1/admin/branding` update or reset overrides (authenticated).
 
 ## Features
 
@@ -31,7 +57,7 @@ Invitees booking via a public link never need an account.
 
 ```bash
 cp .env.example .env
-# Fill TOKEN_ENC_KEY, SESSION_SECRET, and ENTRA_* (required for staff login)
+# Fill TOKEN_ENC_KEY, SESSION_SECRET, and at least one auth provider
 openssl rand -base64 32   # → TOKEN_ENC_KEY
 openssl rand -hex 32      # → SESSION_SECRET
 
@@ -59,12 +85,10 @@ See [`.env.example`](.env.example) for the full list. Highlights:
 | `DATABASE_URL` / `REDIS_URL` | Postgres + Redis | compose values |
 | `TOKEN_ENC_KEY` / `SESSION_SECRET` | Token encryption + session signing | *(required)* |
 | `PUBLIC_BASE_URL` / `WEB_BASE_URL` | Absolute links + OAuth | `http://localhost:3000` |
-| `ENTRA_*` | Staff Microsoft sign-in | *(required for admin)* |
-| `BRAND_NAME` | Product name in emails | `Cadence` |
-| `BRAND_LOGO_URL` | Optional email/logo URL | empty (text wordmark) |
-| `BRAND_WEBSITE_URL` | Optional footer link | empty |
+| `ENTRA_*` / `GOOGLE_AUTH_*` / `CF_ACCESS_*` | Staff sign-in providers | *(at least one)* |
+| `BRAND_*` | Product chrome + email defaults | `Cadence` |
+| `VITE_BRAND_*` | SPA fallback until `/v1/branding` loads | Cadence defaults |
 | `EMAIL_FROM` | Sender address | `cadence@example.com` |
-| `VITE_BRAND_*` | SPA white-label (build/dev) | Cadence defaults |
 | `RESEND_API_KEY` | Transactional email | optional |
 | `GOOGLE_*` / `ZOOM_*` | Calendar / meeting links | optional |
 | `MCP_SERVICE_TOKEN` | Enable `/mcp` | empty = disabled |

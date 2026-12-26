@@ -10,12 +10,53 @@ import type { RenderInput, RenderedEmail } from "./types.js";
 const FONT = "Arial, Helvetica, sans-serif";
 const PAGE_BG = "#F4F5F6";
 const CARD_BG = "#ffffff";
-const ACCENT = "#00C9DB"; // cyan — headings, links, rules
-const CTA_BG = "#EDE947"; // yellow — primary CTA background
-const CTA_TEXT = "#1A1D1F"; // dark — CTA label (never yellow text)
+const CTA_TEXT = "#1A1D1F"; // dark — CTA label (never colored text)
 const TEXT = "#333333";
 const MUTED = "#666666";
 const BORDER = "#E6E8EB";
+
+function brandColors(): { accent: string; primary: string } {
+  const brand = getEmailBrand();
+  return {
+    accent: brand.accentColor || "#00C9DB",
+    primary: brand.primaryColor || "#EDE947",
+  };
+}
+
+function hexRgb(hex: string): [number, number, number] | null {
+  const m = /^#([0-9A-Fa-f]{6})$/.exec(hex.trim());
+  if (!m) return null;
+  const n = Number.parseInt(m[1]!, 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+function relativeLuminance([r, g, b]: [number, number, number]): number {
+  const lin = (c: number) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+function contrastRatio(a: string, b: string): number {
+  const ra = hexRgb(a);
+  const rb = hexRgb(b);
+  if (!ra || !rb) return 21;
+  const l1 = relativeLuminance(ra);
+  const l2 = relativeLuminance(rb);
+  const [hi, lo] = l1 >= l2 ? [l1, l2] : [l2, l1];
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/** Label color for a filled CTA so dark brand primaries stay readable. */
+function ctaLabelColor(background: string): string {
+  return contrastRatio(background, CTA_TEXT) >= 4.5 ? CTA_TEXT : "#FFFFFF";
+}
+
+/** Accent used as text on the white card; fall back to body text if contrast is low. */
+function accentTextColor(accent: string): string {
+  return contrastRatio(accent, CARD_BG) >= 4.5 ? accent : TEXT;
+}
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -88,24 +129,31 @@ function detailRow(label: string, valueHtml: string): string {
 
 /** A clean What / When / Who / Where details block as an email-safe table. */
 function detailsTable(rows: string[]): string {
-  return `<table cellpadding="0" cellspacing="0" border="0" width="100%" style="width:100%;border-collapse:collapse;border-top:2px solid ${ACCENT};margin:0 0 24px 0;">
+  const { accent } = brandColors();
+  return `<table cellpadding="0" cellspacing="0" border="0" width="100%" style="width:100%;border-collapse:collapse;border-top:2px solid ${accent};margin:0 0 24px 0;">
           ${rows.join("\n          ")}
         </table>`;
 }
 
-/** Primary CTA — yellow background, dark label. */
+/** Primary CTA — brand primary background, dark label. */
 function primaryButton(href: string, label: string): string {
-  return `<a href="${href}" style="display:inline-block;background:${CTA_BG};color:${CTA_TEXT};font-family:${FONT};font-size:14px;font-weight:700;text-decoration:none;padding:12px 24px;border-radius:3px;">${label}</a>`;
+  const { primary } = brandColors();
+  const labelColor = ctaLabelColor(primary);
+  return `<a href="${href}" style="display:inline-block;background:${primary};color:${labelColor};font-family:${FONT};font-size:14px;font-weight:700;text-decoration:none;padding:12px 24px;border-radius:3px;">${label}</a>`;
 }
 
-/** Plain cyan text link (used for Cancel). */
+/** Plain accent text link (used for Cancel). */
 function plainLink(href: string, label: string): string {
-  return `<a href="${href}" style="color:${ACCENT};font-family:${FONT};font-size:14px;text-decoration:underline;">${label}</a>`;
+  const { accent } = brandColors();
+  const color = accentTextColor(accent);
+  return `<a href="${href}" style="color:${color};font-family:${FONT};font-size:14px;text-decoration:underline;">${label}</a>`;
 }
 
 /** Branded inline-styled HTML shell: optional logo header, headline, card, footer. */
 function shell(title: string, headline: string, bodyHtml: string): string {
   const brand = getEmailBrand();
+  const { accent } = brandColors();
+  const headlineColor = accentTextColor(accent);
   const logo = brand.logoUrl
     ? `<img src="${escapeHtml(brand.logoUrl)}" width="28" height="28" alt="${escapeHtml(brand.name)}" style="display:inline-block;vertical-align:middle;border:0;" />
             <span style="display:inline-block;vertical-align:middle;font-family:${FONT};font-size:20px;font-weight:700;color:${TEXT};padding-left:8px;">${escapeHtml(brand.name)}</span>`
@@ -127,7 +175,7 @@ function shell(title: string, headline: string, bodyHtml: string): string {
         </tr>
         <tr>
           <td style="background:${CARD_BG};border:1px solid ${BORDER};border-radius:4px;padding:32px;">
-            <h1 style="margin:0 0 24px 0;font-family:${FONT};font-size:22px;font-weight:700;color:${ACCENT};">${headline}</h1>
+            <h1 style="margin:0 0 24px 0;font-family:${FONT};font-size:22px;font-weight:700;color:${headlineColor};">${headline}</h1>
             ${bodyHtml}
           </td>
         </tr>
@@ -154,7 +202,7 @@ function inviteeDetailRows(i: RenderInput, when: string): string[] {
     rows.push(
       detailRow(
         "Where",
-        `<a href="${escapeHtml(i.meetingUrl)}" style="color:${ACCENT};font-weight:700;text-decoration:none;">Join the meeting</a>`,
+        `<a href="${escapeHtml(i.meetingUrl)}" style="color:${accentTextColor(brandColors().accent)};font-weight:700;text-decoration:none;">Join the meeting</a>`,
       ),
     );
   } else if (i.location) {
@@ -323,7 +371,7 @@ export function hostNewBooking(i: RenderInput): RenderedEmail {
     hostRows.push(
       detailRow(
         "Where",
-        `<a href="${escapeHtml(i.meetingUrl)}" style="color:${ACCENT};font-weight:700;text-decoration:none;">Join the meeting</a>`,
+        `<a href="${escapeHtml(i.meetingUrl)}" style="color:${accentTextColor(brandColors().accent)};font-weight:700;text-decoration:none;">Join the meeting</a>`,
       ),
     );
   } else if (i.location) {

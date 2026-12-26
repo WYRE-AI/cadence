@@ -34,11 +34,12 @@ function configuredApp(exchange: GoogleTokenExchanger, fetchImpl?: typeof fetch,
     config: loadConfig({}),
     calendarsDeps: { db, sessionSecret: SECRET, googleClientId: "gid", googleRedirectUri: REDIRECT, secureCookies: false, tokenEncKey: ENC_KEY, caldavValidate },
     authDeps: {
-      tenantId: "t", clientId: "c", redirectUri: "http://localhost:3000/v1/auth/callback",
-      webBaseUrl: "http://localhost:5173", sessionSecret: SECRET, tokenEncKey: ENC_KEY, secureCookies: false,
-      exchange: async () => { throw new Error("unused"); },
-      verifyIdToken: async () => { throw new Error("unused"); },
-      db,
+      webBaseUrl: "http://localhost:5173", sessionSecret: SECRET, tokenEncKey: ENC_KEY, secureCookies: false, db,
+      entra: {
+        tenantId: "t", clientId: "c", redirectUri: "http://localhost:3000/v1/auth/callback",
+        exchange: async () => { throw new Error("unused"); },
+        verifyIdToken: async () => { throw new Error("unused"); },
+      },
       google: { exchange, fetchImpl },
     },
   });

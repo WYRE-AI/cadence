@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { sanitizeBrandUrl } from "../src/lib/brand.js";
+import { sanitizeBrandColor, sanitizeBrandUrl } from "../src/lib/brand.js";
 
 describe("sanitizeBrandUrl (VITE_BRAND_* URL guard)", () => {
   it("keeps https:// and http:// URLs", () => {
@@ -21,3 +21,18 @@ describe("sanitizeBrandUrl (VITE_BRAND_* URL guard)", () => {
     expect(sanitizeBrandUrl(undefined)).toBe("");
   });
 });
+
+describe("sanitizeBrandColor (#RRGGBB guard)", () => {
+  it("keeps valid hex colors", () => {
+    expect(sanitizeBrandColor("#EDE947", "#000000")).toBe("#EDE947");
+    expect(sanitizeBrandColor(" #00C9DB ", "#000000")).toBe("#00C9DB");
+  });
+
+  it("falls back for non-hex / CSS-injection values", () => {
+    expect(sanitizeBrandColor("red; } body {", "#EDE947")).toBe("#EDE947");
+    expect(sanitizeBrandColor("#fff", "#EDE947")).toBe("#EDE947");
+    expect(sanitizeBrandColor("javascript:alert(1)", "#00C9DB")).toBe("#00C9DB");
+    expect(sanitizeBrandColor(undefined, "#00C9DB")).toBe("#00C9DB");
+  });
+});
+

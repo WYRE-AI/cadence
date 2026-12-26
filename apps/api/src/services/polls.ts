@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 import * as schema from "@cadence/db";
 import type { Db } from "../db.js";
-import { NotFoundError, type BookingResult, type CreateBookingInput } from "./booking.js";
+import { NotFoundError, SlotTakenError, type BookingResult, type CreateBookingInput } from "./booking.js";
 import type { BallotInput, CreatePollInput } from "../schemas/polls.js";
 
 export class PollClosedError extends Error {
@@ -18,6 +18,9 @@ export class NoYesVotesError extends Error {
 
 /** Injected so polls stay decoupled from booking internals (and tests can capture calls). */
 export type CreateBookingFn = (input: CreateBookingInput) => Promise<BookingResult>;
+
+/** Cancels a booking that was committed for a poll that is no longer open. */
+export type CancelBookingFn = (cancelToken: string) => Promise<void>;
 
 type PollRow = typeof schema.polls.$inferSelect;
 type OptionRow = typeof schema.pollOptions.$inferSelect;
@@ -163,6 +166,7 @@ export async function finalizePoll(
   pollId: string,
   optionId: string,
   now: string,
+  cancelBookingFn?: CancelBookingFn,
 ): Promise<PollRow> {
   const poll = await db.query.polls.findFirst({
     where: and(eq(schema.polls.id, pollId), eq(schema.polls.createdBy, userId)),
@@ -196,12 +200,53 @@ export async function finalizePoll(
     now,
   });
 
-  // Conditional on status so a concurrent finalize can't double-book the poll.
-  const [updated] = await db.update(schema.polls)
-    .set({ status: "finalized", winningOptionId: optionId, bookingId: booking.id })
-    .where(and(eq(schema.polls.id, pollId), eq(schema.polls.status, "open")))
-    .returning();
-  if (!updated) throw new PollClosedError();
+  // Lock the booking row so another poll cannot attach it between the confirmed
+  // check and this poll's attach. A booking that is no longer confirmed stays off the poll.
+  const updated = await db.transaction(async (tx) => {
+    await tx.execute(sql`select id from bookings where id = ${booking.id} for update`);
+    const booked = await tx.query.bookings.findFirst({
+      where: eq(schema.bookings.id, booking.id),
+    });
+    if (!booked || booked.status !== "confirmed") return undefined;
+    const [row] = await tx.update(schema.polls)
+      .set({ status: "finalized", winningOptionId: optionId, bookingId: booking.id })
+      .where(and(eq(schema.polls.id, pollId), eq(schema.polls.status, "open")))
+      .returning();
+    return row;
+  });
+  if (!updated) {
+    const current = await db.query.polls.findFirst({
+      where: eq(schema.polls.id, pollId),
+    });
+    if (current?.status === "open") throw new SlotTakenError();
+
+    // Unwind only a booking this call created and that no poll references.
+    // The booking row stays locked until the claim commits, so another poll
+    // cannot attach it between the reference check and the cancellation claim.
+    if (cancelBookingFn && booking.reused !== true) {
+      const claimed = await db.transaction(async (tx) => {
+        await tx.execute(sql`select id from bookings where id = ${booking.id} for update`);
+        const referenced = await tx.query.polls.findFirst({
+          where: eq(schema.polls.bookingId, booking.id),
+        });
+        if (referenced) return false;
+        const [cancelled] = await tx.update(schema.bookings)
+          .set({ status: "cancelled" })
+          .where(and(eq(schema.bookings.id, booking.id), eq(schema.bookings.status, "confirmed")))
+          .returning({ id: schema.bookings.id });
+        return !!cancelled;
+      });
+      if (claimed) {
+        try {
+          await cancelBookingFn(booking.cancelToken);
+        } catch (err) {
+          console.error(`[poll ${pollId}] failed to cancel booking ${booking.id} after poll closed`, err);
+          throw err;
+        }
+      }
+    }
+    throw new PollClosedError();
+  }
   return updated;
 }
 

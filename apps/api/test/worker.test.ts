@@ -28,6 +28,21 @@ beforeAll(async () => {
 afterAll(async () => { await tdb?.stop(); });
 
 describe("handleReminderJob", () => {
+  it("still sends a reminder when branding refresh fails", async () => {
+    const email = new FakeEmailSender();
+    const id = await makeBooking("confirmed");
+    await handleReminderJob(
+      db,
+      email,
+      { bookingId: id, offsetMin: 1440 },
+      "https://cadence.example.com",
+      async () => {
+        throw new Error("branding db down");
+      },
+    );
+    expect(email.sent).toHaveLength(1);
+  });
+
   it("sends a reminder for a confirmed booking and records the offset", async () => {
     const email = new FakeEmailSender();
     const id = await makeBooking("confirmed");
@@ -37,6 +52,21 @@ describe("handleReminderJob", () => {
     expect(email.sent[0]!.subject).toMatch(/[Rr]eminder/);
     const [row] = await tdb.sql<{ reminders_sent: number[] }[]>`SELECT reminders_sent FROM bookings WHERE id = ${id}`;
     expect(row!.reminders_sent).toContain(1440);
+  });
+
+  it("does not wait on branding refresh for a cancelled booking", async () => {
+    const email = new FakeEmailSender();
+    const id = await makeBooking("cancelled");
+    const started = Date.now();
+    await handleReminderJob(
+      db,
+      email,
+      { bookingId: id, offsetMin: 1440 },
+      "https://cadence.example.com",
+      () => new Promise<void>(() => {}),
+    );
+    expect(email.sent).toHaveLength(0);
+    expect(Date.now() - started).toBeLessThan(1_000);
   });
 
   it("does not send for a cancelled booking", async () => {

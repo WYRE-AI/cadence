@@ -36,7 +36,7 @@ function api(over: Partial<AdminApiClient> = {}): AdminApiClient {
     createPoll: vi.fn(async (i) => ({ id: "p-new", eventTypeId: i.eventTypeId, title: i.title, status: "open" as const, options: [] })),
     finalizePoll: vi.fn(async () => undefined),
     cancelPoll: vi.fn(async () => undefined),
-    listRoutingForms: vi.fn(), getRoutingForm: vi.fn(), createRoutingForm: vi.fn(), updateRoutingForm: vi.fn(), listCalendars: vi.fn(), disconnectCalendar: vi.fn(), setPrimaryCalendar: vi.fn(), connectCaldav: vi.fn(), googleConnectUrl: vi.fn(() => ""),
+    listRoutingForms: vi.fn(), getRoutingForm: vi.fn(), createRoutingForm: vi.fn(), updateRoutingForm: vi.fn(), listCalendars: vi.fn(), disconnectCalendar: vi.fn(), setPrimaryCalendar: vi.fn(), connectCaldav: vi.fn(), googleConnectUrl: vi.fn(() => ""), getBranding: vi.fn(async () => ({ brandName: "Cadence", tagline: "", logoUrl: "", websiteUrl: "", supportEmail: "cadence@example.com", primaryColor: "#EDE947", accentColor: "#00C9DB", footerText: "", hasOverrides: false })), saveBranding: vi.fn(), resetBranding: vi.fn(),
     getAnalytics: vi.fn(), listPastBookings: vi.fn(),
     ...over,
   };

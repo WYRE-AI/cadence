@@ -8,7 +8,9 @@ import { healthRoutes } from "./routes/health.js";
 import { adminRoutes, type AdminDeps } from "./routes/admin.js";
 import { analyticsRoutes, type AnalyticsDeps } from "./routes/analytics.js";
 import { authRoutes, type AuthDeps } from "./routes/auth.js";
+import { brandingRoutes, type BrandingDeps } from "./routes/branding.js";
 import { calendarsRoutes, type CalendarsDeps } from "./routes/calendars.js";
+import { adminCsrfOrigins, isMutatingAdminRequest, mutatingAdminOriginAllowed } from "./auth/csrf.js";
 import { availabilityRoutes } from "./routes/availability.js";
 import { bookingRoutes } from "./routes/bookings.js";
 import { eventTypeRoutes } from "./routes/event-types.js";
@@ -48,6 +50,7 @@ export interface BuildOptions {
   adminDeps?: AdminDeps;
   analyticsDeps?: AnalyticsDeps;
   calendarsDeps?: CalendarsDeps;
+  brandingDeps?: BrandingDeps;
   mcp?: { deps: McpDeps; serviceToken: string };
   webDist?: string;
 }
@@ -77,6 +80,15 @@ export async function buildApp(opts: BuildOptions = {}): Promise<FastifyInstance
   app.decorate("config", config);
   await app.register(healthRoutes);
 
+  // CSRF defense-in-depth on mutating /v1/admin/* (SameSite=Lax cookies remain primary).
+  const csrfOrigins = adminCsrfOrigins(config);
+  app.addHook("preHandler", async (req, reply) => {
+    if (!isMutatingAdminRequest(req)) return;
+    if (!mutatingAdminOriginAllowed(req, csrfOrigins)) {
+      return reply.code(403).send({ error: "forbidden_origin" });
+    }
+  });
+
   if (opts.deps) {
     app.decorate("deps", opts.deps);
     await app.register(availabilityRoutes);
@@ -90,6 +102,7 @@ export async function buildApp(opts: BuildOptions = {}): Promise<FastifyInstance
   if (opts.mcp?.serviceToken) await registerMcpRoute(app, opts.mcp);
 
   if (opts.authDeps) await app.register(async (a) => authRoutes(a, opts.authDeps!));
+  if (opts.brandingDeps) await app.register(async (a) => brandingRoutes(a, opts.brandingDeps!));
   if (opts.adminDeps) await app.register(async (a) => adminRoutes(a, opts.adminDeps!));
   if (opts.analyticsDeps) await app.register(async (a) => analyticsRoutes(a, opts.analyticsDeps!));
   if (opts.calendarsDeps) await app.register(async (a) => calendarsRoutes(a, opts.calendarsDeps!));

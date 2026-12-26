@@ -6,6 +6,7 @@ import {
   SlotTakenError,
   type BookingResult,
   type RescheduleInput,
+  publicBookingResult,
 } from "../services/booking.js";
 import type { CreateBookingInput } from "../services/booking.js";
 import type { AvailabilityRequest } from "../services/availability.js";
@@ -155,7 +156,7 @@ export function buildMcpServer(deps: McpDeps): McpServer {
           answers: args.answers,
           now,
         });
-        return ok(result);
+        return ok(publicBookingResult(result));
       }),
   );
 
@@ -178,7 +179,7 @@ export function buildMcpServer(deps: McpDeps): McpServer {
           end: args.end,
           now,
         });
-        return ok(result);
+        return ok(publicBookingResult(result));
       }),
   );
 

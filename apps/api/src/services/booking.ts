@@ -8,6 +8,7 @@ import type { RenderedEmail } from "@cadence/emails";
 import type { Db } from "../db.js";
 import type { SlotHolder } from "../redis.js";
 import { getAvailability, type ProviderResolver } from "./availability.js";
+import { refreshBrandBounded } from "./brand-refresh.js";
 
 type ResolvedProvider = Awaited<ReturnType<ProviderResolver>>;
 
@@ -63,6 +64,15 @@ export interface BookingResult {
   rescheduleToken: string;
   cancelToken: string;
   hostIds: string[];
+  /** True when this call returned an already-confirmed booking (idempotent retry).
+   *  Internal to the booking flow — strip before sending the result to clients. */
+  reused?: boolean;
+}
+
+/** Drop the internal idempotency flag before a booking result leaves the API. */
+export function publicBookingResult(result: BookingResult): Omit<BookingResult, "reused"> {
+  const { reused: _reused, ...published } = result;
+  return published;
 }
 
 export interface NotifyDeps {
@@ -73,6 +83,14 @@ export interface NotifyDeps {
    *  but still schedule/cancel reminders. Used by rescheduleBooking, which sends a
    *  single "rescheduled" email instead of a separate cancel + confirm pair. */
   suppressBookingEmails?: boolean;
+  /** Reload DB branding into the email renderer before sending (multi-replica). */
+  refreshBrand?: () => Promise<void>;
+}
+
+/** Branding reload is best-effort and must not skip reminder schedule/cancel. */
+async function refreshBrandBestEffort(notify: NotifyDeps, label: string): Promise<void> {
+  if (notify.suppressBookingEmails) return;
+  await refreshBrandBounded(notify.refreshBrand, label);
 }
 
 const EXCLUSIVE = new Set(["ONE_ON_ONE", "ROUND_ROBIN", "COLLECTIVE"]);
@@ -189,7 +207,13 @@ export async function createBooking(
     // unavailable, which would otherwise turn a harmless retry into a 409.
     const dup = await findExistingConfirmed(db, input);
     if (dup) {
-      return { id: dup.id, rescheduleToken: dup.rescheduleToken, cancelToken: dup.cancelToken, hostIds: dup.hostIds as string[] };
+      return {
+        id: dup.id,
+        rescheduleToken: dup.rescheduleToken,
+        cancelToken: dup.cancelToken,
+        hostIds: dup.hostIds as string[],
+        reused: true,
+      };
     }
 
     // Validate answers up front — must throw before any DB write.
@@ -270,7 +294,13 @@ export async function createBooking(
       if (err instanceof Error && /bookings_idem_uq/.test(err.message)) {
         const winner = await findExistingConfirmed(db, input);
         if (winner) {
-          return { id: winner.id, rescheduleToken: winner.rescheduleToken, cancelToken: winner.cancelToken, hostIds: winner.hostIds as string[] };
+          return {
+            id: winner.id,
+            rescheduleToken: winner.rescheduleToken,
+            cancelToken: winner.cancelToken,
+            hostIds: winner.hostIds as string[],
+            reused: true,
+          };
         }
       }
       if (err instanceof Error && /no_overlap|exclusion/i.test(err.message)) throw new SlotTakenError();
@@ -337,7 +367,25 @@ export async function createBooking(
     await db.update(schema.bookings).set({ externalRefs: refs, meetingUrl }).where(eq(schema.bookings.id, result.id));
 
     // Send notifications (best-effort — do not throw on failure)
+    let queueWork: Promise<unknown> = Promise.resolve();
     try {
+      const nowMs = DateTime.fromISO(input.now).toMillis();
+      const startMs = DateTime.fromISO(input.start);
+      // Queue reminder/workflow work before any branding read so a slow DB
+      // refresh cannot leave a committed booking without queued jobs.
+      queueWork = Promise.all([
+        ...et.reminderOffsets
+          .filter((offset) => startMs.minus({ minutes: offset }).toMillis() > nowMs)
+          .map((offset) => notify.reminders.schedule(result.id, offset, startMs.minus({ minutes: offset }).toUTC().toISO()!)),
+        // Workflow steps schedule even when suppressBookingEmails — that flag only
+        // suppresses confirm/cancel emails; reminders already behave this way.
+        ...((et.workflows ?? []) as WorkflowStep[])
+          .filter((s) => startMs.plus({ minutes: s.offsetMin }).toMillis() > nowMs)
+          .map((s) => notify.reminders.scheduleWorkflow(result.id, s.id, startMs.plus({ minutes: s.offsetMin }).toUTC().toISO()!)),
+      ]).catch((err) => {
+        console.error(`[booking ${result.id}] reminder scheduling failed (booking committed)`, err);
+      });
+
       const hostUsers = await Promise.all(match.hostIds.map((id) => loadUser(db, id)));
       const primaryHost = hostUsers[0] ?? { name: "Host", email: "" };
       const location = locationValue(et.location);
@@ -358,9 +406,6 @@ export async function createBooking(
         answers: answerRows,
       };
 
-      const nowMs = DateTime.fromISO(input.now).toMillis();
-      const startMs = DateTime.fromISO(input.start);
-
       const emailSends = notify.suppressBookingEmails
         ? []
         : [
@@ -370,19 +415,15 @@ export async function createBooking(
             ),
           ];
 
-      await Promise.all([
-        ...emailSends,
-        ...et.reminderOffsets
-          .filter((offset) => startMs.minus({ minutes: offset }).toMillis() > nowMs)
-          .map((offset) => notify.reminders.schedule(result.id, offset, startMs.minus({ minutes: offset }).toUTC().toISO()!)),
-        // Workflow steps schedule even when suppressBookingEmails — that flag only
-        // suppresses confirm/cancel emails; reminders already behave this way.
-        ...((et.workflows ?? []) as WorkflowStep[])
-          .filter((s) => startMs.plus({ minutes: s.offsetMin }).toMillis() > nowMs)
-          .map((s) => notify.reminders.scheduleWorkflow(result.id, s.id, startMs.plus({ minutes: s.offsetMin }).toUTC().toISO()!)),
-      ]);
+      // Render and send with the branding already loaded in this process. A
+      // branding refresh must not sit in front of the confirmation: a crash
+      // during that wait would leave a confirmed booking whose retry returns
+      // the existing row without sending mail.
+      await Promise.all([...emailSends, queueWork]);
+      await refreshBrandBestEffort(notify, `[booking ${result.id}]`);
     } catch (err) {
       console.error(`[booking ${result.id}] notification delivery failed (booking committed)`, err);
+      await queueWork.catch(() => {});
     }
 
     return { id: result.id, rescheduleToken, cancelToken, hostIds: match.hostIds };
@@ -399,7 +440,7 @@ export async function cancelBooking(
 ): Promise<void> {
   const booking = await db.query.bookings.findFirst({ where: eq(schema.bookings.cancelToken, cancelToken) });
   if (!booking) throw new NotFoundError();
-  await Promise.all(
+  const deletions = await Promise.allSettled(
     (booking.externalRefs as ExternalRef[]).map(async (ref) => {
       // Resolve the provider for the calendar this event was actually created on
       // (ref.provider), not whatever the host's *primary* calendar is now — they
@@ -409,9 +450,24 @@ export async function cancelBooking(
       return provider.deleteEvent(ref);
     }),
   );
+  for (const outcome of deletions) {
+    if (outcome.status === "rejected") {
+      // Calendar deletion is best-effort. A provider outage must not leave the
+      // booking confirmed with live reminders.
+      console.error(
+        `[booking ${booking.id}] calendar event deletion failed; cancelling the booking anyway`,
+        outcome.reason,
+      );
+    }
+  }
   await db.transaction(async (tx) => {
     await tx.delete(schema.bookingHosts).where(eq(schema.bookingHosts.bookingId, booking.id));
     await tx.update(schema.bookings).set({ status: "cancelled" }).where(eq(schema.bookings.id, booking.id));
+  });
+
+  // Drop queued reminders as soon as the row is cancelled, before branding or mail.
+  const cancelWork = notify.reminders.cancelAll(booking.id).catch((err) => {
+    console.error(`[booking ${booking.id}] reminder cancellation failed`, err);
   });
 
   // Send cancel notifications (best-effort)
@@ -436,15 +492,17 @@ export async function cancelBooking(
       location: locationValue(et?.location),
     };
 
+    await refreshBrandBestEffort(notify, `[booking ${booking.id}]`);
     const cancelEmails = notify.suppressBookingEmails
       ? []
       : [
           notify.email.send(toMessage(inviteeCancel(ri), booking.inviteeEmail)),
           host.email ? notify.email.send(toMessage(hostCancel(ri), host.email)) : Promise.resolve(),
         ];
-    await Promise.all([...cancelEmails, notify.reminders.cancelAll(booking.id)]);
+    await Promise.all([...cancelEmails, cancelWork]);
   } catch (err) {
     console.error(`[booking ${booking.id}] cancel notification failed`, err);
+    await cancelWork.catch(() => {});
   }
 }
 
@@ -487,7 +545,9 @@ export async function rescheduleBooking(
     // replacement calendar event silently drops them.
     additionalAttendees: booking.additionalAttendees as { name: string; email: string }[],
   }, silent, meetings);
-  // Replacement committed — now tear down the original.
+  // Replacement committed — tear down the original before any branding refresh.
+  // Suppressed create/cancel calls skip the branding read, so a crash here cannot
+  // leave both bookings confirmed while waiting on branding.
   await cancelBooking(db, resolve, booking.cancelToken, silent);
 
   // Send a single "rescheduled" notification (best-effort) referencing the NEW time.
@@ -511,6 +571,7 @@ export async function rescheduleBooking(
       location: locationValue(et?.location),
       answers: carryAnswers,
     };
+    await refreshBrandBestEffort(notify, `[booking ${created.id}]`);
     await Promise.all([
       notify.email.send(toMessage(inviteeReschedule(ri), booking.inviteeEmail)),
       host.email ? notify.email.send(toMessage(hostNewBooking(ri), host.email)) : Promise.resolve(),

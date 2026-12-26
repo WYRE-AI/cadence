@@ -15,6 +15,12 @@ function api(over: Partial<AdminApiClient> = {}): AdminApiClient {
     listCalendars: vi.fn(), disconnectCalendar: vi.fn(), setPrimaryCalendar: vi.fn(),
     connectCaldav: vi.fn(),
     googleConnectUrl: vi.fn(() => "/v1/admin/calendars/google/connect"),
+    getBranding: vi.fn(async () => ({
+      brandName: "Cadence", tagline: "", logoUrl: "", websiteUrl: "",
+      supportEmail: "cadence@example.com", primaryColor: "#EDE947", accentColor: "#00C9DB",
+      footerText: "", hasOverrides: false,
+    })),
+    saveBranding: vi.fn(), resetBranding: vi.fn(),
     ...over,
   } as unknown as AdminApiClient;
 }

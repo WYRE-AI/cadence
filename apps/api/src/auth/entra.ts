@@ -4,6 +4,11 @@ export interface EntraClaims {
   oid: string;
   email: string;
   name: string;
+  /**
+   * True when the ID token carries a non-empty `email` claim. `preferred_username`
+   * alone is not treated as an account-linking claim.
+   */
+  emailClaimPresent: boolean;
 }
 
 export interface IdTokenVerifierOptions {
@@ -31,10 +36,17 @@ export function makeIdTokenVerifier(opts: IdTokenVerifierOptions) {
     if (payload.tid !== opts.tenantId) throw new Error("token tenant does not match ENTRA_TENANT_ID");
     const oid = payload.oid as string | undefined;
     if (!oid) throw new Error("id_token missing oid");
+    const emailClaim = typeof payload.email === "string" ? payload.email.trim() : "";
+    const preferredUsername =
+      typeof payload.preferred_username === "string" ? payload.preferred_username : undefined;
+    const emailFallback = typeof payload.email === "string" ? payload.email : "";
     return {
       oid,
-      email: (payload.preferred_username as string) ?? (payload.email as string) ?? "",
+      // Keep the base contact/calendar destination: preferred_username ?? email.
+      // A differing `email` claim must not silently redirect host mail or Graph.
+      email: preferredUsername ?? emailFallback,
       name: (payload.name as string) ?? "",
+      emailClaimPresent: emailClaim.length > 0,
     };
   };
 }

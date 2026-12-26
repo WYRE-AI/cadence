@@ -41,3 +41,37 @@ describe("loadConfig brand URL scheme guard", () => {
     expect(() => loadConfig({ BRAND_WEBSITE_URL: "javascript:void(0)" })).toThrow(ZodError);
   });
 });
+
+describe("loadConfig Google Workspace domain allowlist", () => {
+  it("throws when Workspace auth is enabled without GOOGLE_AUTH_ALLOWED_DOMAINS", () => {
+    expect(() =>
+      loadConfig({
+        GOOGLE_AUTH_CLIENT_ID: "gid",
+        GOOGLE_AUTH_CLIENT_SECRET: "gsecret",
+      }),
+    ).toThrow(/GOOGLE_AUTH_ALLOWED_DOMAINS/);
+  });
+
+  it("throws when the allowlist is only whitespace/commas", () => {
+    expect(() =>
+      loadConfig({
+        GOOGLE_AUTH_CLIENT_ID: "gid",
+        GOOGLE_AUTH_CLIENT_SECRET: "gsecret",
+        GOOGLE_AUTH_ALLOWED_DOMAINS: " , , ",
+      }),
+    ).toThrow(/GOOGLE_AUTH_ALLOWED_DOMAINS/);
+  });
+
+  it("accepts Workspace auth when a domain allowlist is set", () => {
+    const cfg = loadConfig({
+      GOOGLE_AUTH_CLIENT_ID: "gid",
+      GOOGLE_AUTH_CLIENT_SECRET: "gsecret",
+      GOOGLE_AUTH_ALLOWED_DOMAINS: "acme.com",
+    });
+    expect(cfg.GOOGLE_AUTH_ALLOWED_DOMAINS).toBe("acme.com");
+  });
+
+  it("does not require an allowlist when Workspace auth is disabled", () => {
+    expect(() => loadConfig({})).not.toThrow();
+  });
+});

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { BrandMark, brand } from "../lib/brand.js";
+import { BrandMark, useBrand } from "../lib/brand.js";
 
 export interface PublicShellProps {
   children: ReactNode;
@@ -9,22 +9,27 @@ export interface PublicShellProps {
  *  routing). A centered, branded frame so every public page reads as a
  *  trustworthy product surface rather than a bare form. */
 export function PublicShell({ children }: PublicShellProps) {
+  const brand = useBrand();
   const brandHref = brand.websiteUrl || "/";
-  const brandLabel = brand.websiteUrl ? brand.name : brand.name;
+  const footer = brand.footerText || (brand.websiteUrl
+    ? undefined
+    : `Scheduling by ${brand.brandName}`);
   return (
     <div className="public-shell">
       <header className="public-head">
-        <a className="brand" href={brandHref} aria-label={brandLabel}>
+        <a className="brand" href={brandHref} aria-label={brand.brandName}>
           <BrandMark size={20} />
-          {brand.name}
+          {brand.brandName}
         </a>
       </header>
       <div className="public-body">{children}</div>
       <footer className="public-foot">
-        {brand.websiteUrl ? (
-          <>Scheduling by <a href={brand.websiteUrl}>{brand.name}</a></>
+        {brand.footerText ? (
+          brand.footerText
+        ) : brand.websiteUrl ? (
+          <>Scheduling by <a href={brand.websiteUrl}>{brand.brandName}</a></>
         ) : (
-          <>Scheduling by {brand.name}</>
+          footer
         )}
       </footer>
     </div>
